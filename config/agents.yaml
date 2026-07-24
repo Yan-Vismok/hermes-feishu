@@ -1,0 +1,19 @@
+# Hermes-Feishu agent routing table.
+#
+# Maps a Feishu app (identified by its App ID) to the Multica agent that should
+# handle messages arriving through that bot.
+#
+# In the M1 single-link scenario there is one Feishu app -> one Multica agent.
+# The table structure scales to several app/agent pairs later.
+#
+# Schema:
+#   agents:
+#     - feishu_app_id:   <Feishu App ID>
+#       multica_agent_id: <Multica agent UUID>
+#       name:             <optional human-readable label>
+
+agents:
+  # --- Example entry (replace with real values before going live) ---
+  - feishu_app_id: "cli_example_app_id"
+    multica_agent_id: "00000000-0000-0000-0000-000000000000"
+    name: "demo-agent"
