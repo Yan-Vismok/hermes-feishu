@@ -1,9 +1,14 @@
 """Persistent runtime state.
 
-Stores per-chat / per-agent runtime state (conversation cursors, last seen
-messages, etc.) as JSON files under the configured state directory. The schema
-is finalized alongside the engine in M1-C; this module exposes load/save
-helpers over the state directory.
+Stores bridge runtime state as JSON under the configured state directory:
+
+* ``msg_to_issue`` - maps a Feishu message id to the Multica issue id created
+  for it, so a duplicate inbound message does not create a second issue.
+* ``cursors`` - maps an issue id to the RFC3339 timestamp of the last reply
+  delivered for it, so polling does not re-deliver the same reply.
+
+The lower-level :func:`ensure_state_dir` / :func:`load_json` / :func:`save_json`
+helpers are kept for other modules and tests.
 """
 
 from __future__ import annotations
@@ -36,3 +41,49 @@ def save_json(path: str | Path, data: Any) -> None:
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+
+
+class BridgeState:
+    """Persistent bridge state: message->issue dedup + per-issue poll cursor."""
+
+    FILENAME = "bridge_state.json"
+
+    def __init__(self, state_dir: str | Path) -> None:
+        self.dir = ensure_state_dir(state_dir)
+        self.path = self.dir / self.FILENAME
+        data = load_json(self.path, default=None)
+        if not isinstance(data, dict):
+            data = {}
+        self._data: dict[str, Any] = {
+            "msg_to_issue": data.get("msg_to_issue") or {},
+            "cursors": data.get("cursors") or {},
+        }
+
+    # -- message -> issue dedup -------------------------------------------
+
+    def has_msg(self, msg_id: str) -> bool:
+        """True if an issue was already created for this Feishu message id."""
+        return msg_id in self._data["msg_to_issue"]
+
+    def get_issue_id(self, msg_id: str) -> str | None:
+        """Return the issue id for ``msg_id``, or None."""
+        return self._data["msg_to_issue"].get(msg_id)
+
+    def set_msg(self, msg_id: str, issue_id: str) -> None:
+        """Record the issue id created for ``msg_id``."""
+        self._data["msg_to_issue"][msg_id] = issue_id
+        self._save()
+
+    # -- poll cursor ------------------------------------------------------
+
+    def get_cursor(self, issue_id: str) -> str | None:
+        """Return the last-delivered reply timestamp for ``issue_id``."""
+        return self._data["cursors"].get(issue_id)
+
+    def set_cursor(self, issue_id: str, cursor: str) -> None:
+        """Record the cursor (last reply timestamp) for ``issue_id``."""
+        self._data["cursors"][issue_id] = cursor
+        self._save()
+
+    def _save(self) -> None:
+        save_json(self.path, self._data)

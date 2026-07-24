@@ -1,18 +1,109 @@
 """Command-line interface.
 
-Exposes the ``hermes-feishu`` console script (see pyproject.toml) and delegates
-to ``python -m hermes_feishu`` for the default ``run`` command. Additional
-subcommands (e.g. route validation) can be added here as the project grows.
+Exposes the ``hermes-feishu`` console script (see pyproject.toml) and provides
+:class:`MulticaCli`, a thin wrapper around the ``multica`` CLI that centralizes
+subprocess invocation, JSON parsing, and error handling so backend code does
+not scatter ``subprocess`` calls.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import json
+import logging
+import subprocess
 import sys
+from pathlib import Path
+from typing import Any
 
 from . import __version__
 from .__main__ import main as run_main
+
+logger = logging.getLogger(__name__)
+
+
+class MulticaCliError(RuntimeError):
+    """Raised when a ``multica`` CLI invocation fails or returns bad output."""
+
+
+class MulticaCli:
+    """Thin wrapper around the ``multica`` CLI (subprocess + JSON + errors).
+
+    All commands run with ``--output json`` so results parse cleanly. Errors
+    surface as :class:`MulticaCliError` with the captured stderr.
+    """
+
+    def __init__(self, bin: str = "multica", *, cwd: str | Path | None = None) -> None:
+        self.bin = bin
+        self.cwd = str(cwd) if cwd else None
+
+    def _run(self, args: list[str]) -> Any:
+        """Run ``multica <args...>`` and return parsed JSON output."""
+        cmd = [self.bin, *args]
+        logger.debug("MulticaCli run: %s", " ".join(cmd))
+        try:
+            proc = subprocess.run(
+                cmd,
+                capture_output=True,
+                text=True,
+                cwd=self.cwd,
+                check=False,
+            )
+        except FileNotFoundError as exc:
+            raise MulticaCliError(f"multica CLI not found: {self.bin}") from exc
+
+        if proc.returncode != 0:
+            detail = (proc.stderr or proc.stdout).strip()
+            raise MulticaCliError(
+                f"multica {' '.join(args[:2])} failed (rc={proc.returncode}): {detail}"
+            )
+
+        out = proc.stdout.strip()
+        if not out:
+            return None
+        try:
+            return json.loads(out)
+        except json.JSONDecodeError as exc:
+            raise MulticaCliError(f"multica returned non-JSON output: {out[:200]}") from exc
+
+    def create_issue(
+        self,
+        *,
+        assignee_id: str,
+        title: str,
+        description_file: str | Path,
+        status: str = "todo",
+    ) -> str:
+        """Create an issue assigned to an agent; return the new issue id."""
+        result = self._run(
+            [
+                "issue", "create",
+                "--assignee-id", assignee_id,
+                "--status", status,
+                "--title", title,
+                "--description-file", str(description_file),
+                "--output", "json",
+            ]
+        )
+        if not isinstance(result, dict) or not result.get("id"):
+            raise MulticaCliError(f"multica issue create returned no id: {result!r}")
+        return str(result["id"])
+
+    def list_comments(self, issue_id: str, *, since: str | None = None) -> list[dict]:
+        """List comments on an issue, optionally since an RFC3339 timestamp."""
+        args = ["issue", "comment", "list", issue_id, "--output", "json"]
+        if since:
+            args += ["--since", since]
+        result = self._run(args)
+        if result is None:
+            return []
+        if isinstance(result, list):
+            return result
+        if isinstance(result, dict):
+            # be defensive about wrapped shapes
+            return result.get("comments") or result.get("data") or []
+        return []
 
 
 def build_parser() -> argparse.ArgumentParser:

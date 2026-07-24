@@ -1,6 +1,8 @@
 """Backend base interface.
 
-Defines the contract every backend adapter (Multica, etc.) must implement.
+Defines the contract every backend adapter (Multica, and future agent
+platforms) must implement so the engine stays backend-agnostic. Concrete
+adapters live in sibling modules.
 """
 
 from __future__ import annotations
@@ -12,27 +14,41 @@ logger = logging.getLogger(__name__)
 
 
 class Backend(ABC):
-    """Abstract agent backend."""
+    """Abstract agent backend.
+
+    A backend sends a user message to an agent (creating a unit of work) and
+    later retrieves the agent's reply. Implementations drive a specific agent
+    platform (e.g. the Multica CLI).
+    """
 
     name: str = "backend"
 
     @abstractmethod
-    async def send_message(self, agent_id: str, text: str) -> str:
-        """Send a message to an agent; return a conversation/run id."""
+    async def trigger_agent(self, agent_id: str, text: str) -> str:
+        """Send ``text`` to ``agent_id``; return the created work item id.
+
+        For the Multica backend this creates an issue assigned to the agent and
+        returns the issue id.
+        """
 
     @abstractmethod
-    async def poll_reply(self, agent_id: str) -> str | None:
-        """Poll for an agent reply; return text or None."""
+    async def await_reply(self, issue_id: str, since: str | None = None) -> str | None:
+        """Return the latest agent reply for ``issue_id`` after ``since``.
+
+        ``since`` is an RFC3339 timestamp cursor; replies at or before it are
+        skipped so repeated polls do not re-deliver the same reply. Returns
+        ``None`` when no new reply is available.
+        """
 
 
 class NullBackend(Backend):
-    """No-op backend used while the Multica adapter is pending (M1-C)."""
+    """No-op backend used for tests and dry runs."""
 
     name = "null"
 
-    async def send_message(self, agent_id: str, text: str) -> str:
-        logger.info("NullBackend.send_message(agent=%s)", agent_id)
+    async def trigger_agent(self, agent_id: str, text: str) -> str:
+        logger.info("NullBackend.trigger_agent(agent=%s)", agent_id)
         return ""
 
-    async def poll_reply(self, agent_id: str) -> str | None:
+    async def await_reply(self, issue_id: str, since: str | None = None) -> str | None:
         return None

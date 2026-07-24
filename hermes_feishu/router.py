@@ -2,14 +2,12 @@
 
 Resolves which Multica agent should handle an inbound message based on the
 Feishu app it arrived through, and routes outbound messages back to the right
-channel. Concrete routing logic is filled in M1-B/M1-C; this module exposes the
-scaffold interface.
+channel. The routing table is loaded from ``config/agents.yaml``.
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Optional
 
 from .config import AgentRoute, load_agent_routes
 
@@ -25,14 +23,18 @@ class InboundMessage:
 
 
 class Router:
-    """Maps Feishu apps to Multica agents and back."""
+    """Maps Feishu apps to Multica agents and back.
 
-    def __init__(self, routes: Optional[list[AgentRoute]] = None) -> None:
+    Pass an explicit route list (possibly empty) to override the config file;
+    pass ``None`` (the default) to load from ``agents.yaml``.
+    """
+
+    def __init__(self, routes: list[AgentRoute] | None = None) -> None:
         self._by_app: dict[str, AgentRoute] = {}
-        for r in routes or load_agent_routes():
+        for r in routes if routes is not None else load_agent_routes():
             self._by_app[r.feishu_app_id] = r
 
-    def resolve(self, feishu_app_id: str) -> Optional[AgentRoute]:
+    def resolve(self, feishu_app_id: str) -> AgentRoute | None:
         """Return the agent route for a Feishu app id, or None if unknown."""
         return self._by_app.get(feishu_app_id)
 
