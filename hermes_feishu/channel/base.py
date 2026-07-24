@@ -1,15 +1,23 @@
 """Channel base interface.
 
-Defines the contract every channel adapter (Feishu, etc.) must implement.
-Concrete adapters live in sibling modules.
+Defines the contract every channel adapter (Feishu, and future Slack / WeCom /
+etc.) must implement so the engine stays transport-agnostic. Concrete adapters
+live in sibling modules.
 """
 
 from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from collections.abc import Awaitable, Callable
+from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# An inbound message handler receives ``(chat_id, msg_id, text, sender_id)``.
+# It may be a plain function or a coroutine function; coroutine results are
+# scheduled on the channel's event loop by the adapter.
+MessageHandler = Callable[[str, str, str, str], Awaitable[None] | None]
 
 
 class Channel(ABC):
@@ -26,14 +34,32 @@ class Channel(ABC):
         """Stop receiving and release resources."""
 
     @abstractmethod
-    async def send(self, chat_id: str, text: str) -> None:
-        """Send a text message to a chat."""
+    async def on_message(self, handler: MessageHandler) -> None:
+        """Register an inbound-message callback.
+
+        ``handler`` is invoked for each received message with the tuple
+        ``(chat_id, msg_id, text, sender_id)``. It may be a regular function or
+        a coroutine function; coroutine results are awaited on the channel's
+        event loop.
+        """
+
+    @abstractmethod
+    async def send_reply(
+        self,
+        chat_id: str,
+        text: str,
+        card: dict[str, Any] | None = None,
+    ) -> None:
+        """Send a text reply, or an interactive card when ``card`` is given."""
 
 
 class NullChannel(Channel):
-    """No-op channel used while real adapters are pending (M1-B)."""
+    """No-op channel used for tests and dry runs."""
 
     name = "null"
+
+    def __init__(self) -> None:
+        self._handler: MessageHandler | None = None
 
     async def start(self) -> None:
         logger.info("NullChannel.start()")
@@ -41,5 +67,13 @@ class NullChannel(Channel):
     async def stop(self) -> None:
         logger.info("NullChannel.stop()")
 
-    async def send(self, chat_id: str, text: str) -> None:
-        logger.info("NullChannel.send(chat=%s): %s", chat_id, text)
+    async def on_message(self, handler: MessageHandler) -> None:
+        self._handler = handler
+
+    async def send_reply(
+        self,
+        chat_id: str,
+        text: str,
+        card: dict[str, Any] | None = None,
+    ) -> None:
+        logger.info("NullChannel.send_reply(chat=%s, card=%s): %s", chat_id, bool(card), text)

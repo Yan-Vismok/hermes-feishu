@@ -7,8 +7,10 @@ reply back to the Feishu chat.
 
 > **Status:** M1 (single agent + single bot, minimal link). This repository
 > currently contains the **M1-A scaffold** — project structure, configuration /
-> secret injection, and documentation. The Feishu adapter (M1-B), the bridge
-> engine and Multica adapter (M1-C) are added in subsequent milestones.
+> secret injection, and documentation. The Feishu adapter (M1-B) is implemented (lark-oapi WebSocket long-connection
+> inbound + `im/v1` outbound + interactive card skeletons). The bridge engine
+> and Multica adapter (M1-C) and integration tests (M1-D) are added in
+> subsequent milestones.
 
 ## Tech stack
 
@@ -50,7 +52,8 @@ hermes-feishu/
 │   ├── stop.ps1               # stop the bridge
 │   └── install_autostart.ps1  # register a logon scheduled task
 └── tests/
-    └── test_scaffold.py
+    ├── test_scaffold.py
+    └── test_feishu_handler.py
 ```
 
 ## Setup

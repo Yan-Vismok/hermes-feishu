@@ -1,34 +1,264 @@
 """Feishu (Lark) channel adapter.
 
-Wraps the Feishu bot SDK (lark-oapi) to receive inbound events and send
-outbound messages. The full implementation arrives in M1-B; this module provides
-the scaffold class wired to the :class:`Channel` interface.
+Implements the :class:`Channel` contract on top of the Feishu SDK
+(``lark-oapi``):
+
+* **Inbound:** a WebSocket long-connection client (``lark.ws.Client``) subscribes
+  to ``im.message.receive_v1`` events. No public ingress / callback URL is
+  required - the SDK holds the connection open and auto-reconnects.
+* **Outbound:** :meth:`FeishuChannel.send_reply` posts a text message or an
+  interactive card through the ``im/v1/messages`` API.
+
+Credentials (``FEISHU_APP_ID`` / ``FEISHU_APP_SECRET``) are injected via the
+constructor (sourced from :class:`~hermes_feishu.config.Settings`); they are
+never hardcoded or committed.
 """
 
 from __future__ import annotations
 
+import asyncio
+import inspect
+import json
 import logging
+import threading
+from collections.abc import Awaitable
+from typing import Any
 
-from .base import Channel
+import lark_oapi as lark
+from lark_oapi.api.im.v1 import (
+    CreateMessageRequest,
+    CreateMessageRequestBody,
+    P2ImMessageReceiveV1,
+)
+
+from .base import Channel, MessageHandler
 
 logger = logging.getLogger(__name__)
 
 
 class FeishuChannel(Channel):
-    """Feishu bot channel adapter (scaffold)."""
+    """Feishu bot channel adapter (lark-oapi WebSocket + im/v1)."""
 
     name = "feishu"
 
-    def __init__(self, app_id: str, app_secret: str) -> None:
+    def __init__(
+        self,
+        app_id: str,
+        app_secret: str,
+        *,
+        receive_id_type: str = "chat_id",
+        client: Any | None = None,
+        ws_client: Any | None = None,
+        log_level: int = lark.LogLevel.INFO,
+    ) -> None:
         self.app_id = app_id
         self.app_secret = app_secret
-        self._client = None  # lark-oapi client wired in M1-B
+        # Outbound target type: "chat_id" (default; works for p2p and group) or
+        # "open_id". Inbound events always carry a chat_id, so replying to the
+        # chat is the natural default.
+        self.receive_id_type = receive_id_type
+        # Injectable for tests; built lazily in start() from the credentials.
+        self._client = client
+        self._ws_client = ws_client
+        self._log_level = log_level
+        self._handler: MessageHandler | None = None
+        self._loop: asyncio.AbstractEventLoop | None = None
+        self._ws_thread: threading.Thread | None = None
+
+    # ------------------------------------------------------------------ #
+    # Inbound
+    # ------------------------------------------------------------------ #
+
+    async def on_message(self, handler: MessageHandler) -> None:
+        """Register the inbound-message callback."""
+        self._handler = handler
+
+    @staticmethod
+    def parse_event(event: P2ImMessageReceiveV1) -> tuple[str, str, str, str] | None:
+        """Extract ``(chat_id, msg_id, text, sender_id)`` from a lark event.
+
+        Returns ``None`` when the event is malformed or carries no message.
+        For ``text`` messages the human-readable text is decoded from the
+        content JSON; other message types yield their raw content string so
+        nothing is silently dropped.
+        """
+        data = getattr(event, "event", None)
+        if data is None:
+            return None
+        msg = getattr(data, "message", None)
+        if msg is None:
+            return None
+        sender = getattr(data, "sender", None)
+
+        chat_id = getattr(msg, "chat_id", None) or ""
+        msg_id = getattr(msg, "message_id", None) or ""
+        message_type = getattr(msg, "message_type", None) or ""
+        content = getattr(msg, "content", None) or ""
+        text = FeishuChannel._extract_text(message_type, content)
+        sender_id = FeishuChannel._extract_sender_id(sender)
+        return chat_id, msg_id, text, sender_id
+
+    @staticmethod
+    def _extract_text(message_type: str, content: str) -> str:
+        if not content:
+            return ""
+        if message_type == "text":
+            try:
+                return json.loads(content).get("text", "") or ""
+            except (ValueError, TypeError):
+                return content
+        # Non-text messages: pass the raw content through as a string.
+        return content
+
+    @staticmethod
+    def _extract_sender_id(sender: Any) -> str:
+        if sender is None:
+            return ""
+        sender_id = getattr(sender, "sender_id", None)
+        if sender_id is None:
+            return ""
+        # open_id is the standard cross-app user identifier in Feishu events;
+        # fall back to the app-scoped user_id / union_id if absent.
+        for attr in ("open_id", "user_id", "union_id"):
+            value = getattr(sender_id, attr, None)
+            if value:
+                return value
+        return ""
+
+    def _on_receive(self, event: P2ImMessageReceiveV1) -> None:
+        """lark (sync) event callback -> parse -> dispatch to the handler.
+
+        Runs on lark's WebSocket thread; async handlers are scheduled back onto
+        the channel's event loop via :func:`asyncio.run_coroutine_threadsafe`.
+        """
+        parsed = self.parse_event(event)
+        if parsed is None:
+            logger.debug("FeishuChannel: dropped unparseable event")
+            return
+        if self._handler is None:
+            logger.debug("FeishuChannel: no handler registered; dropping message %s", parsed[1])
+            return
+
+        chat_id, msg_id, text, sender_id = parsed
+        logger.info(
+            "FeishuChannel: inbound msg=%s chat=%s sender=%s", msg_id, chat_id, sender_id
+        )
+        try:
+            result = self._handler(chat_id, msg_id, text, sender_id)
+        except Exception:
+            logger.exception("FeishuChannel: inbound handler raised")
+            return
+
+        if inspect.isawaitable(result):
+            self._schedule_async(result)
+
+    def _schedule_async(self, coro: Awaitable[None]) -> None:
+        """Schedule an awaitable handler result on the channel's event loop."""
+        loop = self._loop
+        if loop is not None and loop.is_running():
+            asyncio.run_coroutine_threadsafe(coro, loop)
+        else:
+            # No running loop captured (e.g. direct sync invocation in tests).
+            try:
+                asyncio.run(coro)  # type: ignore[arg-type]
+            except RuntimeError:
+                logger.warning("FeishuChannel: no event loop to run async handler; dropping")
+                coro.close()  # type: ignore[attr-defined]
+
+    # ------------------------------------------------------------------ #
+    # Lifecycle
+    # ------------------------------------------------------------------ #
 
     async def start(self) -> None:
-        logger.info("FeishuChannel.start() app_id=%s (M1-B)", self.app_id or "(unset)")
+        """Open the WebSocket long connection and begin dispatching events."""
+        if not self.app_id or not self.app_secret:
+            raise ValueError("FeishuChannel requires FEISHU_APP_ID and FEISHU_APP_SECRET")
+
+        # Capture the running loop so lark-thread callbacks can hop back to it.
+        self._loop = asyncio.get_running_loop()
+
+        if self._client is None:
+            self._client = (
+                lark.Client.builder()
+                .app_id(self.app_id)
+                .app_secret(self.app_secret)
+                .log_level(self._log_level)
+                .build()
+            )
+
+        if self._ws_client is None:
+            dispatcher = (
+                lark.EventDispatcherHandler.builder("", "")
+                .register_p2_im_message_receive_v1(self._on_receive)
+                .build()
+            )
+            self._ws_client = lark.ws.Client(
+                self.app_id,
+                self.app_secret,
+                event_handler=dispatcher,
+                log_level=self._log_level,
+            )
+
+        # lark's ws.Client.start() blocks the calling thread running its own
+        # event loop, so run it on a daemon thread and keep ours free.
+        self._ws_thread = threading.Thread(
+            target=self._ws_client.start, name="feishu-ws", daemon=True
+        )
+        self._ws_thread.start()
+        logger.info("FeishuChannel.start() app_id=%s (ws thread running)", self.app_id)
 
     async def stop(self) -> None:
+        """Best-effort shutdown of the WebSocket connection."""
+        ws = self._ws_client
+        if ws is not None:
+            disconnect = getattr(ws, "_disconnect", None)
+            if callable(disconnect):
+                try:
+                    disconnect()
+                except Exception:
+                    logger.debug("FeishuChannel: ws disconnect raised", exc_info=True)
+        self._ws_thread = None
         logger.info("FeishuChannel.stop()")
 
-    async def send(self, chat_id: str, text: str) -> None:
-        logger.info("FeishuChannel.send(chat=%s) (M1-B)", chat_id)
+    # ------------------------------------------------------------------ #
+    # Outbound
+    # ------------------------------------------------------------------ #
+
+    async def send_reply(
+        self,
+        chat_id: str,
+        text: str,
+        card: dict[str, Any] | None = None,
+    ) -> None:
+        """Send a text reply, or an interactive card when ``card`` is given."""
+        if self._client is None:
+            raise RuntimeError("FeishuChannel.send_reply() called before start()")
+
+        if card is not None:
+            msg_type, content = "interactive", json.dumps(card, ensure_ascii=False)
+        else:
+            msg_type, content = "text", json.dumps({"text": text}, ensure_ascii=False)
+
+        request = (
+            CreateMessageRequest.builder()
+            .receive_id_type(self.receive_id_type)
+            .request_body(
+                CreateMessageRequestBody.builder()
+                .receive_id(chat_id)
+                .msg_type(msg_type)
+                .content(content)
+                .build()
+            )
+            .build()
+        )
+
+        # lark's client call is synchronous (blocking HTTP); offload it.
+        response = await asyncio.to_thread(self._client.im.v1.message.create, request)
+        if not response.success():
+            logger.error(
+                "FeishuChannel: send_reply failed code=%s msg=%s",
+                getattr(response, "code", "?"),
+                getattr(response, "msg", "?"),
+            )
+        else:
+            logger.info("FeishuChannel: sent %s to chat=%s", msg_type, chat_id)
