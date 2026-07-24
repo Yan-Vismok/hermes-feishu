@@ -5,12 +5,12 @@ bot**, enabling bidirectional messaging. Users chat with a Feishu bot; the bridg
 routes the message to the right Multica agent, runs it, and delivers the agent's
 reply back to the Feishu chat.
 
-> **Status:** M1 (single agent + single bot, minimal link). This repository
-> currently contains the **M1-A scaffold** — project structure, configuration /
-> secret injection, and documentation. The Feishu adapter (M1-B) is implemented (lark-oapi WebSocket long-connection
-> inbound + `im/v1` outbound + interactive card skeletons). The bridge engine
-> and Multica adapter (M1-C) and integration tests (M1-D) are added in
-> subsequent milestones.
+> **Status:** M1 (single agent + single bot, minimal link). M1-A scaffold,
+> M1-B Feishu adapter, and M1-C bridge engine + Multica adapter + router + state
+> are implemented. Inbound Feishu messages are routed to a Multica agent, an
+> issue is created (deduped by Feishu msg id), the agent's reply is polled and
+> sent back to the chat. Real end-to-end联调 (M1-D) needs Feishu app credentials
+> + a logged-in `multica` CLI on the host.
 
 ## Tech stack
 

@@ -31,7 +31,10 @@ def main(argv: list[str] | None = None) -> int:
     """CLI entry point."""
     args = build_parser().parse_args(argv)
     if args.command in (None, "run"):
-        asyncio.run(run_main())
+        try:
+            asyncio.run(run_main())
+        except KeyboardInterrupt:
+            return 0
         return 0
     return 0
 

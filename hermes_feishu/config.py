@@ -10,7 +10,6 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List
 
 import yaml
 from pydantic import BaseModel, Field, field_validator
@@ -27,6 +26,9 @@ class AgentRoute(BaseModel):
     feishu_app_id: str
     multica_agent_id: str
     name: str | None = None
+    # Optional sender whitelist (Feishu open_id / user_id / union_id). When empty
+    # every sender is allowed; when set, only listed senders reach the agent.
+    allowed_users: list[str] = Field(default_factory=list)
 
 
 class Settings(BaseSettings):
@@ -60,7 +62,7 @@ class Settings(BaseSettings):
         return Path(self.state_dir).resolve()
 
 
-def load_agent_routes(path: str | Path | None = None) -> List[AgentRoute]:
+def load_agent_routes(path: str | Path | None = None) -> list[AgentRoute]:
     """Read and parse the agent routing table from a YAML file.
 
     Returns an empty list when the file is absent so the process can still boot

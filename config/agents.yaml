@@ -11,9 +11,13 @@
 #     - feishu_app_id:   <Feishu App ID>
 #       multica_agent_id: <Multica agent UUID>
 #       name:             <optional human-readable label>
+#       allowed_users:    <optional list of Feishu sender ids (open_id/user_id/union_id);
+#                          omit or leave empty to allow every sender>
 
 agents:
   # --- Example entry (replace with real values before going live) ---
   - feishu_app_id: "cli_example_app_id"
     multica_agent_id: "00000000-0000-0000-0000-000000000000"
     name: "demo-agent"
+    # allowed_users:
+    #   - "ou_allowed_sender_id"
