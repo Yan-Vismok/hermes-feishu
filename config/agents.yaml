@@ -1,0 +1,15 @@
+# Hermes-Feishu 路由表
+#
+# 每个条目把一个飞书应用 (feishu_app_id) 映射到一个 Multica agent (multica_agent_id)。
+# 飞书机器人收到消息后，Hermes 根据本表把消息投递给对应的 Multica agent，
+# 并把 agent 的回复沿同一链路送回飞书用户。
+#
+# 字段说明：
+#   feishu_app_id:    飞书应用的 App ID（与 .env 中的 FEISHU_APP_ID 对应）
+#   multica_agent_id: 该飞书应用消息路由到的 Multica agent ID
+#
+# 真实 agent ID 请按实际填写；下方为占位示例条目。
+
+agents:
+  - feishu_app_id: "cli_xxxxxxxxxxxxxxxx"
+    multica_agent_id: "00000000-0000-0000-0000-000000000000"
