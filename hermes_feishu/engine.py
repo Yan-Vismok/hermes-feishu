@@ -73,9 +73,7 @@ class Engine:
             task.cancel()
         await self.channel.stop()
 
-    async def _on_message(
-        self, chat_id: str, msg_id: str, text: str, sender_id: str
-    ) -> None:
+    async def _on_message(self, chat_id: str, msg_id: str, text: str, sender_id: str) -> None:
         """Handle one inbound Feishu message end to end (trigger + poll)."""
         route = self._resolve_route()
         if route is None:

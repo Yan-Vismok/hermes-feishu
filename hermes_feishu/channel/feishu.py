@@ -140,9 +140,7 @@ class FeishuChannel(Channel):
             return
 
         chat_id, msg_id, text, sender_id = parsed
-        logger.info(
-            "FeishuChannel: inbound msg=%s chat=%s sender=%s", msg_id, chat_id, sender_id
-        )
+        logger.info("FeishuChannel: inbound msg=%s chat=%s sender=%s", msg_id, chat_id, sender_id)
         try:
             result = self._handler(chat_id, msg_id, text, sender_id)
         except Exception:
@@ -153,10 +151,21 @@ class FeishuChannel(Channel):
             self._schedule_async(result)
 
     def _schedule_async(self, coro: Awaitable[None]) -> None:
-        """Schedule an awaitable handler result on the channel's event loop."""
+        """Schedule an awaitable handler result on the channel's event loop.
+
+        The returned concurrent-future is given a done-callback so that an
+        exception raised inside the coroutine *body* is logged instead of being
+        silently swallowed. The ``try/except`` in :meth:`_on_receive` only sees
+        errors raised when the coroutine is created (calling an ``async def``
+        returns a coroutine without running its body); errors raised while the
+        body runs are stored on the future returned by
+        :func:`asyncio.run_coroutine_threadsafe` and, without a done-callback,
+        would never surface.
+        """
         loop = self._loop
         if loop is not None and loop.is_running():
-            asyncio.run_coroutine_threadsafe(coro, loop)
+            fut = asyncio.run_coroutine_threadsafe(coro, loop)
+            fut.add_done_callback(self._log_async_handler_error)
         else:
             # No running loop captured (e.g. direct sync invocation in tests).
             try:
@@ -164,6 +173,15 @@ class FeishuChannel(Channel):
             except RuntimeError:
                 logger.warning("FeishuChannel: no event loop to run async handler; dropping")
                 coro.close()  # type: ignore[attr-defined]
+
+    @staticmethod
+    def _log_async_handler_error(fut: Any) -> None:
+        """Done-callback: log an exception raised inside an async handler body."""
+        if fut.cancelled():
+            return
+        exc = fut.exception()
+        if exc is not None:
+            logger.error("FeishuChannel: async inbound handler raised", exc_info=exc)
 
     # ------------------------------------------------------------------ #
     # Lifecycle

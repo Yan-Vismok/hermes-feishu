@@ -78,12 +78,18 @@ class MulticaCli:
         """Create an issue assigned to an agent; return the new issue id."""
         result = self._run(
             [
-                "issue", "create",
-                "--assignee-id", assignee_id,
-                "--status", status,
-                "--title", title,
-                "--description-file", str(description_file),
-                "--output", "json",
+                "issue",
+                "create",
+                "--assignee-id",
+                assignee_id,
+                "--status",
+                status,
+                "--title",
+                title,
+                "--description-file",
+                str(description_file),
+                "--output",
+                "json",
             ]
         )
         if not isinstance(result, dict) or not result.get("id"):
