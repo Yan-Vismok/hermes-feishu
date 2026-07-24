@@ -68,9 +68,11 @@ def _engine(
 ):
     channel = channel or FakeChannel()
     backend = backend or FakeBackend()
-    routes = routes if routes is not None else [
-        AgentRoute(feishu_app_id="cli_a", multica_agent_id="agent-a")
-    ]
+    routes = (
+        routes
+        if routes is not None
+        else [AgentRoute(feishu_app_id="cli_a", multica_agent_id="agent-a")]
+    )
     return Engine(
         Settings(),
         channel,

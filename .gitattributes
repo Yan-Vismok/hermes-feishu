@@ -1,0 +1,15 @@
+# Normalize line endings: the repo stores LF, and this project is developed
+# across Windows/Linux. Without this file, a Windows checkout with
+# core.autocrlf=true silently converts LF -> CRLF in the working tree, which
+# makes `ruff format --check` report every file as needing reformatting
+# (a local-only artifact - the committed blobs stay LF). Pin every text file
+# to LF so checkouts are identical everywhere.
+* text=auto eol=lf
+
+# Binary assets - never normalize.
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.gif binary
+*.ico binary
+*.pdf binary

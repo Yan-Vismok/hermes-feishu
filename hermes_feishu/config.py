@@ -10,10 +10,9 @@ from __future__ import annotations
 
 from functools import lru_cache
 from pathlib import Path
-from typing import List
 
 import yaml
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Repository root: .../hermes-feishu
@@ -60,7 +59,7 @@ class Settings(BaseSettings):
         return Path(self.state_dir).resolve()
 
 
-def load_agent_routes(path: str | Path | None = None) -> List[AgentRoute]:
+def load_agent_routes(path: str | Path | None = None) -> list[AgentRoute]:
     """Read and parse the agent routing table from a YAML file.
 
     Returns an empty list when the file is absent so the process can still boot

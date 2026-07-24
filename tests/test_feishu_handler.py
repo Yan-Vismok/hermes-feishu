@@ -140,6 +140,28 @@ async def test_on_receive_handler_exception_is_swallowed():
     channel._on_receive(make_event())  # must not raise
 
 
+async def test_on_receive_async_handler_exception_is_logged(caplog):
+    """An exception raised inside an async handler body must be logged, not
+    silently swallowed. The try/except in _on_receive only sees sync errors;
+    async-body errors surface via the done-callback on the scheduled future."""
+    channel = FeishuChannel("app", "secret")
+
+    async def handler(*args):
+        raise RuntimeError("ASYNC_BOOM")
+
+    await channel.on_message(handler)
+    channel._loop = asyncio.get_running_loop()
+
+    with caplog.at_level("ERROR", logger="hermes_feishu.channel.feishu"):
+        channel._on_receive(make_event())
+        await asyncio.sleep(0.05)  # let the scheduled coroutine + callback run
+
+    assert any(
+        "async inbound handler raised" in r.message and "ASYNC_BOOM" in str(r.exc_info)
+        for r in caplog.records
+    )
+
+
 # --- send_reply ------------------------------------------------------------
 
 
