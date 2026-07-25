@@ -5,12 +5,17 @@ bot**, enabling bidirectional messaging. Users chat with a Feishu bot; the bridg
 routes the message to the right Multica agent, runs it, and delivers the agent's
 reply back to the Feishu chat.
 
-> **Status:** M1 (single agent + single bot, minimal link). This repository
-> currently contains the **M1-A scaffold** — project structure, configuration /
-> secret injection, and documentation. The Feishu adapter (M1-B) is implemented (lark-oapi WebSocket long-connection
-> inbound + `im/v1` outbound + interactive card skeletons). The bridge engine and
-> Multica adapter (M1-C) is implemented (Multica CLI bridge + orchestration
-> engine + router + persistent state). Integration tests + live E2E (M1-D) follow.
+> **Status:** M1 (single agent + single bot, minimal link) landed: scaffold +
+> config/secret injection (M1-A), Feishu adapter (M1-B: lark-oapi WebSocket
+> long-connection inbound + `im/v1` outbound + interactive card skeletons),
+> bridge engine + Multica adapter + router + persistent state (M1-C), and
+> integration tests + live E2E (M1-D).
+>
+> **M2-A** adds **multi-app wiring**: one bridge process hosts several Feishu
+> apps at once, each mapped to its own Multica agent. Credentials are per app
+> (read from `FEISHU_APP_SECRET__<APP_ID>` env vars, never committed); each app
+> gets an independent channel/backend/engine with per-app state isolation and
+> fault isolation so one channel crash does not take down the others.
 
 ## Tech stack
 
@@ -56,7 +61,11 @@ hermes-feishu/
     ├── test_feishu_handler.py
     ├── test_multica_bridge.py
     ├── test_router.py
-    └── test_engine.py
+    ├── test_engine.py
+    ├── test_state.py
+    ├── test_integration.py
+    ├── test_config.py        # M2-A: per-app config + credential resolution
+    └── test_assembly.py      # M2-A: multi-channel assembly + fault isolation
 ```
 
 ## Setup
@@ -84,24 +93,35 @@ Copy-Item .env.example .env
 
 `.env`:
 
-| Variable           | Description                                  | Default   |
-| ------------------ | -------------------------------------------- | --------- |
-| `FEISHU_APP_ID`    | Feishu app ID for the bot                    | _(empty)_ |
-| `FEISHU_APP_SECRET`| Feishu app secret                            | _(empty)_ |
-| `MULTICA_BIN`      | Path/name of the `multica` CLI executable    | `multica` |
-| `LOG_LEVEL`        | Logging level (`DEBUG`/`INFO`/`WARNING`/...) | `INFO`    |
-| `STATE_DIR`        | Directory for runtime JSON state files       | `./state` |
+| Variable                            | Description                                  | Default   |
+| ----------------------------------- | -------------------------------------------- | --------- |
+| `FEISHU_APP_SECRET__<APP_ID>`       | Per-app Feishu secret (one per route; `<APP_ID>` is the route's `feishu_app_id`) | _(empty)_ |
+| `MULTICA_BIN`                       | Path/name of the `multica` CLI executable    | `multica` |
+| `LOG_LEVEL`                         | Logging level (`DEBUG`/`INFO`/`WARNING`/...) | `INFO`    |
+| `STATE_DIR`                         | Directory for runtime JSON state files (per-app subdirs) | `./state` |
+
+> App IDs and agent mappings live in `config/agents.yaml`; only the **secrets**
+> come from the environment (one `FEISHU_APP_SECRET__<APP_ID>` per app), so no
+> secret is ever committed.
 
 ### 3. Configure the routing table
 
-Edit `config/agents.yaml` to map a Feishu app to a Multica agent:
+Edit `config/agents.yaml` to map each Feishu app to a Multica agent. One bridge
+process hosts every app/agent pair listed:
 
 ```yaml
 agents:
   - feishu_app_id: "cli_your_real_app_id"
     multica_agent_id: "your-multica-agent-uuid"
     name: "my-agent"
+  - feishu_app_id: "cli_another_app_id"
+    multica_agent_id: "another-multica-agent-uuid"
+    name: "support"
 ```
+
+Then provide each app's secret via `FEISHU_APP_SECRET__<APP_ID>` (see step 2).
+A route whose secret is not set is listed in the dry-run summary but not
+started.
 
 ## Running
 
@@ -111,8 +131,10 @@ agents:
 python -m hermes_feishu
 ```
 
-This loads the configuration, prints a placeholder summary, and exits. The
-long-running message loop is introduced with the engine in M1-C.
+This loads the configuration. With no `FEISHU_APP_SECRET__<APP_ID>` resolved it
+prints a dry-run summary listing every configured route and exits. With at
+least one resolved secret it starts one channel/backend/engine per live route
+concurrently and runs the long-lived message loop.
 
 ### Run via the console script
 

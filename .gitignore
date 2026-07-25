@@ -17,8 +17,8 @@ dist/
 venv/
 env/
 
-# Local runtime state
-state/*.json
+# Local runtime state (flat files + per-app subdirectories)
+state/
 *.db
 
 # Tooling caches
