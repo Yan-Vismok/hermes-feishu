@@ -143,27 +143,58 @@ async def test_trigger_agent_title_truncated_from_first_line(tmp_path):
     assert cli.create_issue.call_args.kwargs["title"] == "12345"
 
 
-async def test_await_reply_returns_latest_agent_reply_after_since():
+async def test_await_reply_returns_latest_agent_reply():
     cli = MagicMock()
     cli.list_comments.return_value = [
         {"author_type": "user", "content": "question", "created_at": "2026-07-24T10:00:00Z"},
-        {"author_type": "agent", "content": "old reply", "created_at": "2026-07-24T10:01:00Z"},
-        {"author_type": "agent", "content": "new reply", "created_at": "2026-07-24T10:05:00Z"},
+        {
+            "author_type": "agent",
+            "content": "old reply",
+            "id": "c-old",
+            "created_at": "2026-07-24T10:01:00Z",
+        },
+        {
+            "author_type": "agent",
+            "content": "new reply",
+            "id": "c-new",
+            "created_at": "2026-07-24T10:05:00Z",
+        },
     ]
     backend = MulticaBackend(cli, ".")
     reply = await backend.await_reply("iss", since="2026-07-24T10:02:00Z")
-    assert reply == "new reply"
+    assert reply is not None
+    assert reply.content == "new reply"
+    assert reply.comment_id == "c-new"
+    # ``since`` is a query-window hint only; it must NOT filter client-side,
+    # so a reply whose timestamp predates ``since`` is still returned when it
+    # is the only/latest agent reply (no same-second / skew drop).
+    cli.list_comments.return_value = [
+        {
+            "author_type": "agent",
+            "content": "same-second reply",
+            "id": "c-same",
+            "created_at": "2026-07-24T10:02:00Z",
+        },
+    ]
+    reply = await backend.await_reply("iss", since="2026-07-24T10:02:00Z")
+    assert reply is not None
+    assert reply.content == "same-second reply"
 
 
-async def test_await_reply_skips_replies_at_or_before_cursor():
+async def test_await_reply_skips_already_delivered_comment_id():
     cli = MagicMock()
     cli.list_comments.return_value = [
-        {"author_type": "agent", "content": "same", "created_at": "2026-07-24T10:02:00Z"},
+        {
+            "author_type": "agent",
+            "content": "already sent",
+            "id": "c-delivered",
+            "created_at": "2026-07-24T10:02:00Z",
+        },
     ]
     backend = MulticaBackend(cli, ".")
-    # cursor equals the reply timestamp -> strictly-after filter excludes it
-    reply = await backend.await_reply("iss", since="2026-07-24T10:02:00Z")
-    assert reply is None
+    # The delivered comment id is excluded by exact id, not by timestamp - the
+    # old strict ``cts <= since`` filter lived here and masked defect 1.
+    assert await backend.await_reply("iss", skip_comment_id="c-delivered") is None
 
 
 async def test_await_reply_none_when_no_agent_comments():

@@ -7,19 +7,7 @@ channel. The routing table is loaded from ``config/agents.yaml``.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
-
 from .config import AgentRoute, load_agent_routes
-
-
-@dataclass
-class InboundMessage:
-    """Normalized inbound message coming from a channel."""
-
-    feishu_app_id: str
-    chat_id: str
-    user_id: str
-    text: str
 
 
 class Router:

@@ -12,11 +12,11 @@ import asyncio
 import logging
 import shutil
 import uuid
-from datetime import datetime
+from datetime import UTC, datetime
 from pathlib import Path
 
 from ..cli import MulticaCli
-from .base import Backend
+from .base import Backend, Reply
 
 logger = logging.getLogger(__name__)
 
@@ -78,10 +78,25 @@ class MulticaBackend(Backend):
         logger.info("MulticaBackend: triggered agent=%s -> issue=%s", agent_id, issue_id)
         return issue_id
 
-    async def await_reply(self, issue_id: str, since: str | None = None) -> str | None:
-        """Return the latest agent-authored reply after ``since``, or None."""
+    async def await_reply(
+        self,
+        issue_id: str,
+        *,
+        since: str | None = None,
+        skip_comment_id: str | None = None,
+    ) -> Reply | None:
+        """Return the latest agent reply for ``issue_id``, or ``None``.
+
+        ``since`` is forwarded to the CLI's ``--since`` only to narrow the
+        server-side query window (an optimization); it is **not** used to
+        filter replies here. Dedup is by comment id: when ``skip_comment_id``
+        is set, that comment is excluded as already delivered. Picking the
+        latest by ``created_at`` (not filtering by the cursor) means a reply
+        in the same second as the trigger, or one whose server timestamp lags
+        the local clock, is still returned - the same-second / clock-skew
+        reply-loss bug a strict ``cts <= since`` filter caused.
+        """
         comments = await asyncio.to_thread(self.cli.list_comments, issue_id, since=since)
-        since_ts = _parse_ts(since) if since else None
 
         best: dict | None = None
         best_ts: datetime | None = None
@@ -90,17 +105,26 @@ class MulticaBackend(Backend):
                 continue
             if c.get("author_type") != "agent":
                 continue
+            cid = c.get("id") or ""
+            if skip_comment_id and cid and cid == skip_comment_id:
+                continue
             cts = _parse_ts(c.get("created_at"))
             if cts is None:
-                continue
-            if since_ts is not None and cts <= since_ts:
-                continue
+                # No parseable timestamp: keep the comment but rank it behind
+                # any timestamped one so it never shadows a newer reply. Use a
+                # tz-aware sentinel so it compares cleanly against parsed
+                # (tz-aware) timestamps.
+                cts = datetime.min.replace(tzinfo=UTC)
             if best_ts is None or cts > best_ts:
                 best_ts, best = cts, c
 
         if best is None:
             return None
-        return best.get("content") or ""
+        return Reply(
+            content=best.get("content") or "",
+            comment_id=best.get("id") or "",
+            created_at=best.get("created_at"),
+        )
 
     def _title_from(self, text: str) -> str:
         """Derive a short issue title from the user message."""

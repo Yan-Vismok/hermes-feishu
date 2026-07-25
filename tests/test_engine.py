@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 
-from hermes_feishu.backend.base import Backend
+from hermes_feishu.backend.base import Backend, Reply
 from hermes_feishu.channel.base import Channel
 from hermes_feishu.config import AgentRoute, Settings
 from hermes_feishu.engine import Engine
@@ -53,8 +53,10 @@ class FakeBackend(Backend):
         self.triggered.append((agent_id, text))
         return self.issue_id
 
-    async def await_reply(self, issue_id, since=None) -> str | None:
-        return self.reply
+    async def await_reply(self, issue_id, *, since=None, skip_comment_id=None) -> Reply | None:
+        if self.reply is None:
+            return None
+        return Reply(content=self.reply, comment_id="fake-cmt-1")
 
 
 def _engine(
@@ -65,6 +67,8 @@ def _engine(
     *,
     poll_interval=0.01,
     poll_timeout=0.05,
+    send_attempts=2,
+    send_retry_backoff=0.0,
 ):
     channel = channel or FakeChannel()
     backend = backend or FakeBackend()
@@ -81,6 +85,8 @@ def _engine(
         BridgeState(tmp_path),
         poll_interval=poll_interval,
         poll_timeout=poll_timeout,
+        send_attempts=send_attempts,
+        send_retry_backoff=send_retry_backoff,
     )
 
 
@@ -170,3 +176,73 @@ async def test_engine_routes_via_channel_app_id(tmp_path):
     await _drain(engine)
 
     assert backend.triggered == [("agent-b", "hi")]
+
+
+# --- defect regression (KAP-19 hardening) -----------------------------------
+
+
+async def test_engine_send_failure_leaves_reply_undelivered(tmp_path):
+    """Defect 2: when send_reply keeps failing the reply is not marked delivered,
+    so it stays re-fetchable. The reply is attempted (retried) but the dedup id
+    is only recorded on a confirmed successful send."""
+
+    class FailSendChannel(FakeChannel):
+        async def send_reply(self, chat_id, text, card=None) -> None:
+            raise RuntimeError("feishu down")
+
+    channel = FailSendChannel()
+    backend = FakeBackend(reply="agent answer")
+    engine = _engine(
+        tmp_path,
+        channel=channel,
+        backend=backend,
+        poll_timeout=0.05,
+        send_attempts=2,
+        send_retry_backoff=0.0,
+    )
+
+    await engine._on_message("chat1", "msg1", "hi", "sender1")
+    await _drain(engine)
+    # give the timeout a moment to elapse
+    await asyncio.sleep(0.08)
+
+    # nothing was delivered, and the reply is not marked delivered
+    assert channel.sent == []
+    assert engine.state.get_delivered("issue-1") is None
+    # but the issue was still created (only the send failed)
+    assert engine.state.get_issue_id("msg1") == "issue-1"
+
+
+async def test_engine_reserves_msg_id_during_slow_trigger(tmp_path):
+    """Defect 3: a second inbound event with the same msg_id arriving while the
+    first is still mid-trigger must not create a second issue. The in-memory
+    in-flight reservation closes the check-then-set TOCTOU window."""
+
+    class SlowBackend(FakeBackend):
+        def __init__(self):
+            super().__init__(issue_id="issue-1", reply=None)
+            self.trigger_started = asyncio.Event()
+            self.trigger_can_finish = asyncio.Event()
+
+        async def trigger_agent(self, agent_id, text) -> str:
+            self.trigger_started.set()
+            # hold the trigger open so a concurrent same-msg_id event can arrive
+            await asyncio.wait_for(self.trigger_can_finish.wait(), timeout=1.0)
+            self.triggered.append((agent_id, text))
+            return self.issue_id
+
+    backend = SlowBackend()
+    engine = _engine(tmp_path, backend=backend, poll_timeout=0.05)
+
+    # start the first message (blocks inside trigger_agent)
+    task1 = asyncio.create_task(engine._on_message("chat1", "msg_race", "first", "s1"))
+    await backend.trigger_started.wait()
+    # while the first is mid-trigger, deliver a duplicate msg_id
+    await engine._on_message("chat1", "msg_race", "second", "s1")
+    # release the first trigger and let everything settle
+    backend.trigger_can_finish.set()
+    await _drain(engine)
+    await task1
+
+    assert len(backend.triggered) == 1  # only the first created an issue
+    assert engine.state.get_issue_id("msg_race") == "issue-1"

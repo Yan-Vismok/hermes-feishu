@@ -273,10 +273,15 @@ class FeishuChannel(Channel):
         # lark's client call is synchronous (blocking HTTP); offload it.
         response = await asyncio.to_thread(self._client.im.v1.message.create, request)
         if not response.success():
+            code = getattr(response, "code", "?")
+            msg = getattr(response, "msg", "?")
             logger.error(
                 "FeishuChannel: send_reply failed code=%s msg=%s",
-                getattr(response, "code", "?"),
-                getattr(response, "msg", "?"),
+                code,
+                msg,
             )
-        else:
-            logger.info("FeishuChannel: sent %s to chat=%s", msg_type, chat_id)
+            # Raise so the engine learns the delivery failed and can retry /
+            # avoid advancing the dedup cursor (a silently-logged failure used
+            # to permanently lose the reply - the cursor moved past it).
+            raise RuntimeError(f"Feishu send_reply failed (code={code}): {msg}")
+        logger.info("FeishuChannel: sent %s to chat=%s", msg_type, chat_id)

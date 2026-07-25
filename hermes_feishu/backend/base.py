@@ -9,8 +9,24 @@ from __future__ import annotations
 
 import logging
 from abc import ABC, abstractmethod
+from dataclasses import dataclass
 
 logger = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True)
+class Reply:
+    """An agent reply fetched from the backend.
+
+    Carries the comment ``id`` (authoritative dedup handle - the engine stores
+    it so the same reply is never re-delivered), the ``content`` to send back
+    to the user, and the server ``created_at`` timestamp (informational / for
+    future ``--since`` query-window optimization; NOT used for dedup).
+    """
+
+    content: str
+    comment_id: str = ""
+    created_at: str | None = None
 
 
 class Backend(ABC):
@@ -32,12 +48,23 @@ class Backend(ABC):
         """
 
     @abstractmethod
-    async def await_reply(self, issue_id: str, since: str | None = None) -> str | None:
-        """Return the latest agent reply for ``issue_id`` after ``since``.
+    async def await_reply(
+        self,
+        issue_id: str,
+        *,
+        since: str | None = None,
+        skip_comment_id: str | None = None,
+    ) -> Reply | None:
+        """Return the latest agent reply for ``issue_id``, or ``None``.
 
-        ``since`` is an RFC3339 timestamp cursor; replies at or before it are
-        skipped so repeated polls do not re-deliver the same reply. Returns
-        ``None`` when no new reply is available.
+        ``since`` is an optional RFC3339 timestamp used only to narrow the
+        server-side query window (an optimization); it is NOT used to filter
+        replies client-side, because a timestamp cursor is fragile under
+        same-second replies and local/server clock skew.
+
+        ``skip_comment_id`` is the authoritative dedup handle: when set, the
+        comment with that id is treated as already delivered and excluded.
+        Dedup is by comment id, never by timestamp.
         """
 
 
@@ -50,5 +77,11 @@ class NullBackend(Backend):
         logger.info("NullBackend.trigger_agent(agent=%s)", agent_id)
         return ""
 
-    async def await_reply(self, issue_id: str, since: str | None = None) -> str | None:
+    async def await_reply(
+        self,
+        issue_id: str,
+        *,
+        since: str | None = None,
+        skip_comment_id: str | None = None,
+    ) -> Reply | None:
         return None
