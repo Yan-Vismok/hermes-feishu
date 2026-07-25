@@ -162,6 +162,41 @@ hermes-feishu --version
 pytest
 ```
 
+## Group chat @mention (M3-A)
+
+Starting from M3, Hermes-Feishu supports group chat scenarios:
+
+### How it works
+
+- **Private (p2p) messages** are handled as before — every message sent to the
+  bot is forwarded to the configured Multica agent. No @mention is required.
+- **Group chat messages** are only processed when the bot is **@mentioned**
+  (e.g., `@MyBot 帮我查天气`). Messages that do not @mention the bot are
+  silently dropped — they never create a Multica issue or consume resources.
+- The bot's @mention prefix is **automatically stripped** before the text
+  reaches the Multica agent, so the agent sees clean user input
+  (e.g., `帮我查天气` instead of `@MyBot 帮我查天气`).
+
+### Technical details
+
+| Aspect | Behaviour |
+|---|---|
+| Chat type detection | `chat_type` field from the Feishu event (`"p2p"` / `"group"`) |
+| Bot identification | Matches Feishu mentions where `id_type == "app_id"` and the `id` equals the channel's `app_id` |
+| Text cleaning | The bot's mention key (e.g. `@_user_1`) is stripped from the beginning of the message text |
+| Routing | Still follows `app_id → multica_agent_id`; multi-agent routing by mention target is **not yet implemented** (future work) |
+| Real-time E2E | Requires ≥2 Feishu apps with valid credentials in a group chat + local `multica login` — not available in this mock delivery |
+
+### Limitations
+
+- Only one bot per app can be @mentioned; if multiple bots share a group,
+  each bot processes only messages that mention it.
+- The bridge does not yet support card-action callbacks (approve/reject
+  buttons); that is tracked in M3-B.
+- Real Feishu credentials and a group chat with the bot installed are
+  required for end-to-end verification. Mock tests cover the parsing and
+  filtering logic.
+
 ## Security
 
 - `.env` is git-ignored; secrets are injected exclusively via environment

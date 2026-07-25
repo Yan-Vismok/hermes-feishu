@@ -13,6 +13,15 @@
 # App secrets are NOT stored here (this file is committed). Provide each app's
 # secret via an env var named FEISHU_APP_SECRET__<APP_ID>, e.g. for the first
 # route below set FEISHU_APP_SECRET__cli_example_app_id (see .env.example).
+#
+# Group chat @mention (M3):
+#   - Private (p2p) messages: handled as before, no @mention required.
+#   - Group chat messages: only processed when the bot is @mentioned.
+#     Messages that do not @mention the bot are silently ignored.
+#   - The bot's @mention prefix is stripped before forwarding the text to
+#     the Multica agent, so the agent sees clean user input.
+#   - Routing still follows app_id -> multica_agent_id; multi-agent routing
+#     by mention target is not yet implemented (future work).
 
 agents:
   # --- Example entries (replace with real values before going live) ---

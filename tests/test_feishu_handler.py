@@ -15,12 +15,21 @@ import pytest
 from lark_oapi.api.im.v1 import P2ImMessageReceiveV1
 from lark_oapi.api.im.v1.model.event_message import EventMessage
 from lark_oapi.api.im.v1.model.event_sender import EventSender
+from lark_oapi.api.im.v1.model.mention import Mention
 from lark_oapi.api.im.v1.model.p2_im_message_receive_v1 import (
     P2ImMessageReceiveV1Data,
 )
 from lark_oapi.api.im.v1.model.user_id import UserId
 
-from hermes_feishu.channel.base import Channel, ChannelError, NullChannel
+from hermes_feishu.channel.base import (
+    Channel,
+    ChannelError,
+    ChatMessage,
+    NullChannel,
+)
+from hermes_feishu.channel.base import (
+    Mention as BaseMention,
+)
 from hermes_feishu.channel.cards import approval_card, clarify_card, text_card
 from hermes_feishu.channel.feishu import FeishuChannel
 
@@ -33,13 +42,18 @@ def make_event(
     open_id: str = "ou_test_sender",
     message_type: str = "text",
     content: str | None = None,
+    chat_type: str = "p2p",
+    mentions: list[Mention] | None = None,
 ) -> P2ImMessageReceiveV1:
     """Build a realistic lark ``im.message.receive_v1`` event by attribute."""
     msg = EventMessage()
     msg.chat_id = chat_id
     msg.message_id = msg_id
     msg.message_type = message_type
+    msg.chat_type = chat_type
     msg.content = content if content is not None else json.dumps({"text": text})
+    if mentions is not None:
+        msg.mentions = mentions
 
     sender = EventSender()
     sender.sender_type = "user"
@@ -90,6 +104,129 @@ def test_parse_event_returns_none_for_malformed():
     empty = P2ImMessageReceiveV1()
     empty.event = P2ImMessageReceiveV1Data()
     assert FeishuChannel.parse_event(empty) is None
+
+
+# --- parse_event_extended ---------------------------------------------------
+
+
+def test_parse_event_extended_p2p():
+    """Private chat returns ChatMessage with chat_type='p2p' and no mentions."""
+    event = make_event(text="hello")
+    result = FeishuChannel.parse_event_extended(event)
+    assert isinstance(result, ChatMessage)
+    assert result.chat_id == "oc_test_chat"
+    assert result.msg_id == "om_test_msg"
+    assert result.text == "hello"
+    assert result.sender_id == "ou_test_sender"
+    assert result.chat_type == "p2p"
+    assert result.mentions == []
+    assert result.is_mentioned is False
+    assert result.clean_text == "hello"  # no stripping for p2p
+
+
+def test_parse_event_extended_group_without_mention():
+    """Group chat without bot @mention: is_mentioned=False."""
+    event = make_event(text="hello everyone", chat_type="group")
+    result = FeishuChannel.parse_event_extended(event, app_id="cli_test_bot")
+    assert result is not None
+    assert result.chat_type == "group"
+    assert result.is_mentioned is False
+    assert result.mentions == []
+
+
+def test_parse_event_extended_group_with_bot_mention():
+    """Group chat with bot @mention: is_mentioned=True, clean_text strips prefix."""
+    from lark_oapi.api.im.v1.model.mention import Mention as LarkMention
+
+    m = LarkMention()
+    m.key = "_user_1"
+    m.id = "cli_test_bot"
+    m.id_type = "app_id"
+    m.name = "MyBot"
+
+    event = make_event(
+        text="@_user_1 帮我查天气",
+        content=json.dumps({"text": "@_user_1 帮我查天气"}),
+        chat_type="group",
+        mentions=[m],
+    )
+    result = FeishuChannel.parse_event_extended(event, app_id="cli_test_bot")
+    assert result is not None
+    assert result.chat_type == "group"
+    assert result.is_mentioned is True
+    assert len(result.mentions) == 1
+    assert result.mentions[0].key == "_user_1"
+    assert result.mentions[0].id == "cli_test_bot"
+    assert result.mentions[0].id_type == "app_id"
+    assert result.mentions[0].name == "MyBot"
+    # clean_text should have the @mention prefix stripped
+    assert result.clean_text == "帮我查天气"
+    # original text preserved
+    assert result.text == "@_user_1 帮我查天气"
+
+
+def test_parse_event_extended_group_not_our_bot():
+    """Group chat where another bot is @mentioned: is_mentioned=False."""
+    from lark_oapi.api.im.v1.model.mention import Mention as LarkMention
+
+    m = LarkMention()
+    m.key = "_user_1"
+    m.id = "cli_other_bot"
+    m.id_type = "app_id"
+    m.name = "OtherBot"
+
+    event = make_event(
+        text="@_user_1 hello",
+        content=json.dumps({"text": "@_user_1 hello"}),
+        chat_type="group",
+        mentions=[m],
+    )
+    result = FeishuChannel.parse_event_extended(event, app_id="cli_our_bot")
+    assert result is not None
+    assert result.is_mentioned is False
+    assert result.clean_text == "@_user_1 hello"  # no stripping
+
+
+def test_parse_event_extended_returns_none_for_malformed():
+    """Malformed event returns None from extended parser too."""
+    assert FeishuChannel.parse_event_extended(P2ImMessageReceiveV1()) is None
+    empty = P2ImMessageReceiveV1()
+    empty.event = P2ImMessageReceiveV1Data()
+    assert FeishuChannel.parse_event_extended(empty) is None
+
+
+# --- _strip_bot_mention -----------------------------------------------------
+
+
+def test_strip_bot_mention_removes_prefix():
+    """Bot @mention prefix is stripped from the beginning of text."""
+    mentions = [
+        BaseMention(key="_user_1", name="MyBot", id="cli_test_bot", id_type="app_id"),
+    ]
+    result = FeishuChannel._strip_bot_mention("@_user_1 查天气", mentions, "cli_test_bot")
+    assert result == "查天气"
+
+
+def test_strip_bot_mention_no_match():
+    """Non-matching app_id leaves text unchanged."""
+    mentions = [
+        BaseMention(key="_user_1", name="Other", id="cli_other", id_type="app_id"),
+    ]
+    result = FeishuChannel._strip_bot_mention("@_user_1 hello", mentions, "cli_our_bot")
+    assert result == "@_user_1 hello"
+
+
+def test_strip_bot_mention_empty_text():
+    """Empty text returns empty string."""
+    mentions = [
+        BaseMention(key="_user_1", name="Bot", id="cli_bot", id_type="app_id"),
+    ]
+    assert FeishuChannel._strip_bot_mention("", mentions, "cli_bot") == ""
+
+
+def test_strip_bot_mention_no_mentions():
+    """Empty mentions list leaves text unchanged."""
+    assert FeishuChannel._strip_bot_mention("hello", [], "cli_bot") == "hello"
 
 
 # --- on_receive dispatch ---------------------------------------------------
@@ -160,6 +297,122 @@ async def test_on_receive_async_handler_exception_is_logged(caplog):
         "async inbound handler raised" in r.message and "ASYNC_BOOM" in str(r.exc_info)
         for r in caplog.records
     )
+
+
+# --- _on_receive group chat @mention filtering ------------------------------
+
+
+def _bot_mention(key: str = "_user_1", app_id: str = "app_test") -> Mention:
+    m = Mention()
+    m.key = key
+    m.id = app_id
+    m.id_type = "app_id"
+    m.name = "TestBot"
+    return m
+
+
+def _user_mention(key: str = "_user_2", user_id: str = "ou_user") -> Mention:
+    m = Mention()
+    m.key = key
+    m.id = user_id
+    m.id_type = "open_id"
+    m.name = "User"
+    return m
+
+
+def _group_event(text: str, mentions: list[Mention] | None = None) -> P2ImMessageReceiveV1:
+    return make_event(
+        text=text,
+        content=json.dumps({"text": text}),
+        chat_type="group",
+        mentions=mentions,
+    )
+
+
+async def test_on_receive_group_with_mention_dispatches():
+    """Group chat with bot @mention dispatches to handler with clean_text."""
+    channel = FeishuChannel("app_test", "secret")
+    received: list[tuple[str, str, str, str]] = []
+
+    def handler(chat_id, msg_id, text, sender_id):
+        received.append((chat_id, msg_id, text, sender_id))
+
+    await channel.on_message(handler)
+    channel._on_receive(_group_event("@_user_1 查天气", mentions=[_bot_mention()]))
+
+    assert len(received) == 1
+    _, _, text, _ = received[0]
+    assert text == "查天气"  # clean text without @mention
+
+
+async def test_on_receive_group_without_mention_drops():
+    """Group chat without bot @mention is silently dropped."""
+    channel = FeishuChannel("app_test", "secret")
+    received: list[tuple[str, str, str, str]] = []
+
+    def handler(chat_id, msg_id, text, sender_id):
+        received.append((chat_id, msg_id, text, sender_id))
+
+    await channel.on_message(handler)
+    # User @mention, no bot @mention
+    channel._on_receive(_group_event("@_user_2 hello", mentions=[_user_mention()]))
+
+    assert len(received) == 0  # not dispatched
+
+
+async def test_on_receive_group_no_mentions_drops():
+    """Group chat with zero mentions at all is silently dropped."""
+    channel = FeishuChannel("app_test", "secret")
+    received: list[tuple[str, str, str, str]] = []
+
+    def handler(*args):
+        received.append(args)
+
+    await channel.on_message(handler)
+    channel._on_receive(_group_event("hello everyone"))
+
+    assert len(received) == 0
+
+
+async def test_on_receive_group_other_bot_mention_drops():
+    """Group chat with a *different* bot @mentioned is dropped."""
+    channel = FeishuChannel("app_our", "secret")
+    received: list[tuple[str, str, str, str]] = []
+
+    def handler(*args):
+        received.append(args)
+
+    await channel.on_message(handler)
+    channel._on_receive(
+        _group_event(
+            "@_other_bot hi", mentions=[_bot_mention(key="_other_bot", app_id="app_other")]
+        )
+    )
+
+    assert len(received) == 0
+
+
+async def test_on_receive_p2p_unaffected_by_group_filtering():
+    """Private (p2p) messages are dispatched as before, regardless of text."""
+    channel = FeishuChannel("app_test", "secret")
+    received: list[tuple[str, str, str, str]] = []
+
+    def handler(chat_id, msg_id, text, sender_id):
+        received.append((chat_id, msg_id, text, sender_id))
+
+    await channel.on_message(handler)
+    # p2p event with no chat_type set (defaults to None/P2P)
+    channel._on_receive(make_event(text="private msg"))
+
+    assert len(received) == 1
+    _, _, text, _ = received[0]
+    assert text == "private msg"
+
+
+async def test_on_receive_group_without_handler_drops():
+    """Group message without registered handler does not raise."""
+    channel = FeishuChannel("app_test", "secret")
+    channel._on_receive(_group_event("hi", mentions=[_bot_mention()]))
 
 
 # --- send_reply ------------------------------------------------------------

@@ -31,7 +31,7 @@ from lark_oapi.api.im.v1 import (
     P2ImMessageReceiveV1,
 )
 
-from .base import Channel, ChannelError, MessageHandler
+from .base import Channel, ChannelError, ChatMessage, Mention, MessageHandler
 
 logger = logging.getLogger(__name__)
 
@@ -125,24 +125,133 @@ class FeishuChannel(Channel):
                 return value
         return ""
 
+    # ------------------------------------------------------------------ #
+    # Extended parsing (M3-A: group chat @mention support)
+    # ------------------------------------------------------------------ #
+
+    @staticmethod
+    def parse_event_extended(
+        event: P2ImMessageReceiveV1,
+        app_id: str = "",
+    ) -> ChatMessage | None:
+        """Extract a :class:`ChatMessage` from a lark event, including group
+        chat @mention info.
+
+        Returns ``None`` when the event is malformed or carries no message.
+        The ``clean_text`` field strips the bot's @mention prefix from the
+        user text so downstream handlers never see raw mention placeholders.
+        """
+        data = getattr(event, "event", None)
+        if data is None:
+            return None
+        msg = getattr(data, "message", None)
+        if msg is None:
+            return None
+        sender = getattr(data, "sender", None)
+
+        chat_id = getattr(msg, "chat_id", None) or ""
+        msg_id = getattr(msg, "message_id", None) or ""
+        message_type = getattr(msg, "message_type", None) or ""
+        content = getattr(msg, "content", None) or ""
+        chat_type = getattr(msg, "chat_type", None) or "p2p"
+        text = FeishuChannel._extract_text(message_type, content)
+        sender_id = FeishuChannel._extract_sender_id(sender)
+
+        # Parse mentions (lark-oapi Mention objects -> base Mention).
+        raw_mentions = getattr(msg, "mentions", None) or []
+        mentions: list[Mention] = []
+        is_mentioned = False
+        for m in raw_mentions:
+            mention = Mention(
+                key=getattr(m, "key", None) or "",
+                name=getattr(m, "name", None) or "",
+                id=getattr(m, "id", None) or "",
+                id_type=getattr(m, "id_type", None) or "",
+            )
+            mentions.append(mention)
+            # Bot mentioned when id_type == "app_id" and the id matches.
+            if mention.id_type == "app_id" and mention.id == app_id:
+                is_mentioned = True
+
+        # Clean text without the bot @mention prefix.
+        clean_text = FeishuChannel._strip_bot_mention(text, mentions, app_id)
+
+        return ChatMessage(
+            chat_id=chat_id,
+            msg_id=msg_id,
+            text=text,
+            sender_id=sender_id,
+            chat_type=chat_type or "p2p",
+            mentions=mentions,
+            is_mentioned=is_mentioned,
+            clean_text=clean_text,
+        )
+
+    @staticmethod
+    def _strip_bot_mention(text: str, mentions: list[Mention], app_id: str) -> str:
+        """Strip the bot's @mention placeholder from the beginning of *text*.
+
+        In Feishu group chat, when a user @mentions the bot, the text contains
+        a key placeholder (e.g. ``@_user_1``) at the beginning. This method
+        removes that prefix so the downstream handler gets clean user input.
+        """
+        bot_key = None
+        for m in mentions:
+            if m.id_type == "app_id" and m.id == app_id:
+                bot_key = m.key
+                break
+
+        if bot_key is None:
+            return text
+
+        prefix = f"@{bot_key}"
+        if text.startswith(prefix):
+            return text[len(prefix) :].lstrip()
+        return text
+
     def _on_receive(self, event: P2ImMessageReceiveV1) -> None:
-        """lark (sync) event callback -> parse -> dispatch to the handler.
+        """lark (sync) event callback -> parse -> filter -> dispatch to handler.
 
         Runs on lark's WebSocket thread; async handlers are scheduled back onto
         the channel's event loop via :func:`asyncio.run_coroutine_threadsafe`.
+
+        Group chat behaviour:
+        * Only messages that @mention the current bot are forwarded.
+        * Un-@mentioned group messages are silently dropped.
+        * The text passed to the handler is ``clean_text`` (bot @mention prefix
+          stripped) so the engine never sees raw mention placeholders.
+
+        Private (p2p) messages are handled as before (no filtering).
         """
-        parsed = self.parse_event(event)
+        parsed = self.parse_event_extended(event, self.app_id)
         if parsed is None:
             logger.debug("FeishuChannel: dropped unparseable event")
             return
         if self._handler is None:
-            logger.debug("FeishuChannel: no handler registered; dropping message %s", parsed[1])
+            logger.debug("FeishuChannel: no handler registered; dropping message %s", parsed.msg_id)
             return
 
-        chat_id, msg_id, text, sender_id = parsed
-        logger.info("FeishuChannel: inbound msg=%s chat=%s sender=%s", msg_id, chat_id, sender_id)
+        # Group chat: only process when the bot is @mentioned.
+        if parsed.chat_type == "group":
+            if not parsed.is_mentioned:
+                logger.debug(
+                    "FeishuChannel: group msg=%s without bot @mention; ignoring",
+                    parsed.msg_id,
+                )
+                return
+            text = parsed.clean_text
+        else:
+            text = parsed.text
+
+        logger.info(
+            "FeishuChannel: inbound msg=%s chat=%s type=%s sender=%s",
+            parsed.msg_id,
+            parsed.chat_id,
+            parsed.chat_type,
+            parsed.sender_id,
+        )
         try:
-            result = self._handler(chat_id, msg_id, text, sender_id)
+            result = self._handler(parsed.chat_id, parsed.msg_id, text, parsed.sender_id)
         except Exception:
             logger.exception("FeishuChannel: inbound handler raised")
             return

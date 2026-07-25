@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 from abc import ABC, abstractmethod
 from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import Any
 
 logger = logging.getLogger(__name__)
@@ -18,6 +19,55 @@ logger = logging.getLogger(__name__)
 # It may be a plain function or a coroutine function; coroutine results are
 # scheduled on the channel's event loop by the adapter.
 MessageHandler = Callable[[str, str, str, str], Awaitable[None] | None]
+
+
+@dataclass
+class Mention:
+    """A single @mention in a group chat message.
+
+    Fields are extracted from the transport's mention representation so the
+    engine never depends on lark-oapi raw structures.
+    """
+
+    key: str = ""
+    """Mention placeholder key, e.g. ``@_user_1`` (used to locate it in the text)."""
+
+    name: str = ""
+    """Display name of the mentioned user or bot."""
+
+    id: str = ""
+    """User/bot ID (open_id for users, app_id for bots)."""
+
+    id_type: str = ""
+    """ID type: ``open_id`` for users, ``app_id`` for bots."""
+
+
+@dataclass
+class ChatMessage:
+    """Rich representation of an inbound chat message with group context.
+
+    Provides transport-agnostic parsed message data so the engine stays
+    independent of lark-oapi or other SDK raw structures.
+
+    For private (p2p) messages, ``chat_type`` is ``"p2p"`` and mentions are
+    empty. For group messages, ``chat_type`` is ``"group"``, ``mentions`` lists
+    every @mention in the message, and ``is_mentioned`` is ``True`` when the
+    current bot is @mentioned. ``clean_text`` strips the bot's @mention prefix
+    so downstream handlers get the user's actual message.
+    """
+
+    chat_id: str = ""
+    msg_id: str = ""
+    text: str = ""
+    """Original text with @mention placeholders (if any)."""
+    sender_id: str = ""
+    chat_type: str = "p2p"
+    """``"p2p"`` for private chat, ``"group"`` for group chat."""
+    mentions: list[Mention] = field(default_factory=list)
+    is_mentioned: bool = False
+    """``True`` when the current bot is @mentioned (group chat only)."""
+    clean_text: str = ""
+    """User text with bot @mention prefix stripped."""
 
 
 class ChannelError(RuntimeError):
