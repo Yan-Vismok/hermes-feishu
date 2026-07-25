@@ -19,6 +19,7 @@ helpers are kept for other modules and tests.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -42,14 +43,35 @@ def load_json(path: str | Path, default: Any = None) -> Any:
 
 
 def save_json(path: str | Path, data: Any) -> None:
-    """Persist ``data`` as pretty JSON to ``path``."""
+    r"""Persist ``data`` as pretty JSON to ``path`` atomically.
+
+    Writes to a sibling temp file then ``os.replace``\s it into place, so the
+    state file is never observed half-written - crash-safe, and safe if two
+    writers ever race (last write wins, no torn JSON). Within one asyncio loop
+    state writes are synchronous (no ``await``), so they cannot interleave; the
+    atomic replace is belt-and-suspenders for crash recovery and any future
+    thread use.
+    """
     p = Path(path)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    payload = json.dumps(data, ensure_ascii=False, indent=2)
+    tmp = p.parent / f".{p.name}.tmp"
+    tmp.write_text(payload, encoding="utf-8")
+    os.replace(tmp, p)
 
 
 class BridgeState:
-    """Persistent bridge state: message->issue dedup + per-issue poll cursor."""
+    """Persistent bridge state: message->issue dedup + per-issue poll cursor.
+
+    Concurrency: one ``BridgeState`` per Feishu app (M2-A wires
+    ``state/<app_id>/`` per channel), so apps never share state. All mutating
+    methods (``reserve_msg``/``commit_msg``/``set_msg``/``set_cursor``) are
+    **synchronous** - they mutate the in-memory ``_data`` and persist via
+    :func:`save_json` with no ``await`` in between. Within one asyncio event
+    loop that makes each read-modify-write atomic w.r.t. the loop, so the many
+    poll tasks an engine spawns cannot interleave and corrupt state; persistence
+    is additionally atomic (temp + ``os.replace``).
+    """
 
     FILENAME = "bridge_state.json"
 
