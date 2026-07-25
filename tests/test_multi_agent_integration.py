@@ -102,7 +102,9 @@ class MultiEngineMultica:
         self.created_descriptions: list[str] = []
         self._issue_id_for_agent: dict[str, str] = {}
 
-    def register_engine(self, app_id: str, agent_id: str, issue_id: str, reply_content: str) -> None:
+    def register_engine(
+        self, app_id: str, agent_id: str, issue_id: str, reply_content: str
+    ) -> None:
         self._reply_for_app[app_id] = reply_content
         self._issue_id_for_agent[agent_id] = issue_id
 
@@ -117,25 +119,35 @@ class MultiEngineMultica:
                 self.created_descriptions.append(fh.read())
             issue_id = self._issue_id_for_agent.get(agent_id, "iss-default")
             return _completed(
-                stdout=json.dumps({
-                    "id": issue_id,
-                    "identifier": "KAP-X",
-                    "created_at": ISSUE_TS,
-                })
+                stdout=json.dumps(
+                    {
+                        "id": issue_id,
+                        "identifier": "KAP-X",
+                        "created_at": ISSUE_TS,
+                    }
+                )
             )
 
         if cmd[1:4] == ["issue", "comment", "list"]:
-            issue_id = cmd[4]  # 5th positional arg: ["multica", "issue", "comment", "list", "<issue_id>", ...]
+            issue_id = cmd[
+                4
+            ]  # 5th positional arg: ["multica", "issue", "comment", "list", "<issue_id>", ...]
             # Derive app_id from issue_id suffix ("iss-a" -> "app_a", "iss-b" -> "app_b")
             suffix = issue_id.split("-")[-1]
             app_id = f"app_{suffix}" if suffix in ("a", "b") else None
             content = self._reply_for_app.get(app_id, "") if app_id else ""
-            reply = [{
-                "id": "c1",
-                "author_type": "agent",
-                "content": content,
-                "created_at": REPLY_TS,
-            }] if content else []
+            reply = (
+                [
+                    {
+                        "id": "c1",
+                        "author_type": "agent",
+                        "content": content,
+                        "created_at": REPLY_TS,
+                    }
+                ]
+                if content
+                else []
+            )
             return _completed(stdout=json.dumps(reply))
 
         return _completed(stdout="{}", rc=0)
@@ -221,6 +233,7 @@ def _sent_texts(mock_client: MagicMock) -> list[str]:
 # Tests                                                                      #
 # --------------------------------------------------------------------------- #
 
+
 async def test_routes_to_correct_agent_per_app_id(monkeypatch, tmp_path):
     """A message on app_a reaches agent-a; a message on app_b reaches agent-b.
 
@@ -232,13 +245,19 @@ async def test_routes_to_correct_agent_per_app_id(monkeypatch, tmp_path):
 
     eng_a, ch_a, mc_a = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a", reply_content="reply from agent a",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a",
+        reply_content="reply from agent a",
     )
     eng_b, ch_b, mc_b = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b", reply_content="reply from agent b",
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b",
+        reply_content="reply from agent b",
     )
 
     await _drive(eng_a, ch_a, make_event(msg_id="om_a", text="hello a"))
@@ -260,13 +279,19 @@ async def test_state_isolation_msg_to_issue(monkeypatch, tmp_path):
 
     eng_a, ch_a, _ = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a", reply_content="a reply",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a",
+        reply_content="a reply",
     )
     eng_b, ch_b, _ = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b", reply_content="b reply",
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b",
+        reply_content="b reply",
     )
 
     # Same msg_id on both channels
@@ -290,13 +315,19 @@ async def test_state_isolation_cursors(monkeypatch, tmp_path):
 
     eng_a, ch_a, _ = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a", reply_content="a reply",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a",
+        reply_content="a reply",
     )
     eng_b, ch_b, _ = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b", reply_content="b reply",
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b",
+        reply_content="b reply",
     )
 
     await _drive(eng_a, ch_a, make_event(msg_id="om_a", text="hi"))
@@ -322,13 +353,19 @@ async def test_state_isolation_persisted_independently(monkeypatch, tmp_path):
 
     eng_a, ch_a, _ = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a", reply_content="a reply",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a",
+        reply_content="a reply",
     )
     eng_b, ch_b, _ = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b", reply_content="b reply",
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b",
+        reply_content="b reply",
     )
 
     await _drive(eng_a, ch_a, make_event(msg_id="om_a", text="hi"))
@@ -356,13 +393,19 @@ async def test_concurrent_messages_across_channels_independent(monkeypatch, tmp_
 
     eng_a, ch_a, mc_a = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a", reply_content="reply to a",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a",
+        reply_content="reply to a",
     )
     eng_b, ch_b, mc_b = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b", reply_content="reply to b",
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b",
+        reply_content="reply to b",
     )
 
     # Drive both channels concurrently (simulates two WS events arriving
@@ -394,13 +437,19 @@ async def test_concurrent_same_msg_id_each_channel_creates_own_issue(monkeypatch
 
     eng_a, ch_a, _ = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a-a", reply_content="a reply",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a-a",
+        reply_content="a reply",
     )
     eng_b, ch_b, _ = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b-b", reply_content="b reply",
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b-b",
+        reply_content="b reply",
     )
 
     # Identical msg_id arrives on both channels at the same time
@@ -435,13 +484,19 @@ async def test_channel_trigger_failure_isolated_to_that_channel(monkeypatch, tmp
 
         eng_a, ch_a, mc_a = _build_engine(
             tmp_path,
-            app_id="app_a", route=ROUTE_A,
-            shared_multica=shared, issue_id="iss-a", reply_content="a ok",
+            app_id="app_a",
+            route=ROUTE_A,
+            shared_multica=shared,
+            issue_id="iss-a",
+            reply_content="a ok",
         )
-        eng_b, ch_b, mc_b = _build_engine(
+        eng_b, ch_b, _mc_b = _build_engine(
             tmp_path,
-            app_id="app_b", route=ROUTE_B,
-            shared_multica=shared, issue_id="iss-b", reply_content="b ok",
+            app_id="app_b",
+            route=ROUTE_B,
+            shared_multica=shared,
+            issue_id="iss-b",
+            reply_content="b ok",
         )
 
         # App B's trigger fails; app A's succeeds (B fails first due to ordering)
@@ -449,11 +504,11 @@ async def test_channel_trigger_failure_isolated_to_that_channel(monkeypatch, tmp
         await _drive(eng_a, ch_a, make_event(msg_id="om_a_ok", text="this ok"))
 
         # App B: error notice sent, no issue recorded
-        texts_b = _sent_texts(mc_b)
-        # Check that B attempted to send (error notice or empty is fine;
-        # the key is B did NOT successfully trigger)
-        assert not any(c[1:3] == ["issue", "create"] and c[c.index("--assignee-id") + 1] == "agent-b-uuid"
-                       for c in shared.calls)
+        # (B did NOT successfully create an issue - check via shared.calls)
+        assert not any(
+            c[1:3] == ["issue", "create"] and c[c.index("--assignee-id") + 1] == "agent-b-uuid"
+            for c in shared.calls
+        )
 
         # App A: normal flow - triggered and replied
         assert "agent-a-uuid" in shared.created_assignees
@@ -475,13 +530,19 @@ async def test_channel_poll_failure_isolated_to_that_channel(monkeypatch, tmp_pa
     # app_a gets a real reply; app_b gets empty (no reply available)
     eng_a, ch_a, mc_a = _build_engine(
         tmp_path,
-        app_id="app_a", route=ROUTE_A,
-        shared_multica=shared, issue_id="iss-a", reply_content="a reply",
+        app_id="app_a",
+        route=ROUTE_A,
+        shared_multica=shared,
+        issue_id="iss-a",
+        reply_content="a reply",
     )
     eng_b, ch_b, mc_b = _build_engine(
         tmp_path,
-        app_id="app_b", route=ROUTE_B,
-        shared_multica=shared, issue_id="iss-b", reply_content="",  # empty = no reply
+        app_id="app_b",
+        route=ROUTE_B,
+        shared_multica=shared,
+        issue_id="iss-b",
+        reply_content="",  # empty = no reply
     )
 
     # App B gets no reply; app A gets its reply
