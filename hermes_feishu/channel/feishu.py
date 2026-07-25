@@ -204,7 +204,8 @@ class FeishuChannel(Channel):
         if bot_key is None:
             return text
 
-        prefix = f"@{bot_key}"
+        # key may or may not carry the '@' prefix; handle both.
+        prefix = bot_key if bot_key.startswith("@") else f"@{bot_key}"
         if text.startswith(prefix):
             return text[len(prefix) :].lstrip()
         return text

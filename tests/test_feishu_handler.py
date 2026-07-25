@@ -229,6 +229,41 @@ def test_strip_bot_mention_no_mentions():
     assert FeishuChannel._strip_bot_mention("hello", [], "cli_bot") == "hello"
 
 
+def test_strip_bot_mention_key_with_at_prefix():
+    """Regression: Mention.key that already carries '@' (e.g. '@_user_1')
+    must not produce a double-'@' prefix."""
+    mentions = [
+        BaseMention(key="@_user_1", name="MyBot", id="cli_test_bot", id_type="app_id"),
+    ]
+    result = FeishuChannel._strip_bot_mention("@_user_1 查天气", mentions, "cli_test_bot")
+    assert result == "查天气"
+
+
+def test_parse_event_extended_key_with_at_prefix():
+    """Regression: real lark-oapi Mention.key = '@_user_1' produces correct
+    is_mentioned and clean_text."""
+    from lark_oapi.api.im.v1.model.mention import Mention as LarkMention
+
+    m = LarkMention()
+    m.key = "@_user_1"
+    m.id = "cli_test_bot"
+    m.id_type = "app_id"
+    m.name = "MyBot"
+
+    event = make_event(
+        text="@_user_1 帮我查天气",
+        content=json.dumps({"text": "@_user_1 帮我查天气"}),
+        chat_type="group",
+        mentions=[m],
+    )
+    result = FeishuChannel.parse_event_extended(event, app_id="cli_test_bot")
+    assert result is not None
+    assert result.is_mentioned is True
+    assert len(result.mentions) == 1
+    assert result.mentions[0].key == "@_user_1"
+    assert result.clean_text == "帮我查天气"
+
+
 # --- on_receive dispatch ---------------------------------------------------
 
 
