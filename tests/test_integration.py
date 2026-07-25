@@ -45,8 +45,11 @@ from hermes_feishu.router import Router
 from hermes_feishu.state import BridgeState
 
 # A far-future timestamp so mock agent replies always sort after the engine's
-# poll cursor (which is real "now"). Keeps the tests deterministic and non-flaky.
+# poll cursor. Keeps the tests deterministic and non-flaky.
 REPLY_TS = "2030-01-01T00:00:00Z"
+# Server-side issue creation time returned by the mocked `multica issue create`.
+# Strictly before REPLY_TS so the agent reply is always delivered.
+ISSUE_TS = "2026-07-25T00:00:00Z"
 
 ROUTE_A = AgentRoute(feishu_app_id="cli_a", multica_agent_id="agent-a-uuid", name="a")
 ROUTE_B = AgentRoute(feishu_app_id="cli_b", multica_agent_id="agent-b-uuid", name="b")
@@ -106,11 +109,13 @@ class FakeMultica:
         self,
         *,
         issue_id: str = "iss-1",
+        issue_created_at: str = ISSUE_TS,
         create_replies: list[list[dict]] | None = None,
         create_rc: int = 0,
         create_stderr: str = "",
     ) -> None:
         self.issue_id = issue_id
+        self.issue_created_at = issue_created_at
         self.create_replies = list(create_replies) if create_replies is not None else []
         self.create_rc = create_rc
         self.create_stderr = create_stderr
@@ -132,7 +137,15 @@ class FakeMultica:
             i = cmd.index("--description-file")
             with open(cmd[i + 1], encoding="utf-8") as fh:
                 self.created_descriptions.append(fh.read())
-            return _completed(stdout=json.dumps({"id": self.issue_id, "identifier": "KAP-1"}))
+            return _completed(
+                stdout=json.dumps(
+                    {
+                        "id": self.issue_id,
+                        "identifier": "KAP-1",
+                        "created_at": self.issue_created_at,
+                    }
+                )
+            )
         if cmd[1:4] == ["issue", "comment", "list"]:
             replies = self.create_replies.pop(0) if self.create_replies else []
             return _completed(stdout=json.dumps(replies))
@@ -236,6 +249,9 @@ async def test_full_chain_triggers_agent_and_delivers_reply(monkeypatch, tmp_pat
     # 4) state recorded the mapping + advanced the cursor
     assert engine.state.has_msg("om_msg")
     assert engine.state.get_issue_id("om_msg") == "iss-1"
+    # Defect 1: after delivery the cursor is the reply's server-side created_at
+    # (not local now), so a re-poll would not re-deliver it.
+    assert engine.state.get_cursor("iss-1") == REPLY_TS
 
 
 async def test_full_chain_dedups_duplicate_message_id(monkeypatch, tmp_path):

@@ -7,6 +7,11 @@ Stores bridge runtime state as JSON under the configured state directory:
 * ``cursors`` - maps an issue id to the RFC3339 timestamp of the last reply
   delivered for it, so polling does not re-deliver the same reply.
 
+A non-persistent in-flight set (``_inflight``) backs the reserve/commit/release
+reservation protocol used by the engine to close the trigger TOCTOU: a Feishu
+WebSocket re-delivery of the same ``msg_id`` while the first trigger is still
+running must not create a second issue.
+
 The lower-level :func:`ensure_state_dir` / :func:`load_json` / :func:`save_json`
 helpers are kept for other modules and tests.
 """
@@ -58,19 +63,61 @@ class BridgeState:
             "msg_to_issue": data.get("msg_to_issue") or {},
             "cursors": data.get("cursors") or {},
         }
+        # In-flight trigger reservations (msg_id set). In-memory only: not
+        # persisted, so a crash mid-trigger does not permanently block a
+        # message. The committed msg_to_issue map is what survives restarts.
+        self._inflight: set[str] = set()
 
     # -- message -> issue dedup -------------------------------------------
 
     def has_msg(self, msg_id: str) -> bool:
-        """True if an issue was already created for this Feishu message id."""
-        return msg_id in self._data["msg_to_issue"]
+        """True if an issue is committed OR a trigger is in flight for ``msg_id``.
+
+        Covering the in-flight case is what closes the trigger TOCTOU: a
+        re-delivery that arrives while the first trigger is still running sees
+        this and skips instead of creating a second issue.
+        """
+        return msg_id in self._data["msg_to_issue"] or msg_id in self._inflight
 
     def get_issue_id(self, msg_id: str) -> str | None:
-        """Return the issue id for ``msg_id``, or None."""
+        """Return the committed issue id for ``msg_id``, or None."""
         return self._data["msg_to_issue"].get(msg_id)
 
+    def reserve_msg(self, msg_id: str) -> bool:
+        """Reserve ``msg_id`` for an in-flight trigger.
+
+        Returns True if the id was free (neither committed nor reserved) and is
+        now reserved; False if it is already taken. Must be paired with either
+        :meth:`commit_msg` (trigger succeeded) or :meth:`release_msg` (trigger
+        failed) so the reservation does not leak.
+        """
+        if self.has_msg(msg_id):
+            return False
+        self._inflight.add(msg_id)
+        return True
+
+    def commit_msg(self, msg_id: str, issue_id: str) -> None:
+        """Commit the issue id for a previously-reserved ``msg_id`` (persisted)."""
+        self._inflight.discard(msg_id)
+        self._data["msg_to_issue"][msg_id] = issue_id
+        self._save()
+
+    def release_msg(self, msg_id: str) -> None:
+        """Release an in-flight reservation so a retry can re-trigger.
+
+        No-op if ``msg_id`` was already committed (trigger succeeded) - a
+        successful trigger must remain deduped.
+        """
+        if msg_id in self._data["msg_to_issue"]:
+            return
+        self._inflight.discard(msg_id)
+
     def set_msg(self, msg_id: str, issue_id: str) -> None:
-        """Record the issue id created for ``msg_id``."""
+        """Record the issue id created for ``msg_id`` (commit directly).
+
+        Kept for direct callers/tests; clears any in-flight reservation first.
+        """
+        self._inflight.discard(msg_id)
         self._data["msg_to_issue"][msg_id] = issue_id
         self._save()
 

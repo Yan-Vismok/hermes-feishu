@@ -15,8 +15,8 @@ import uuid
 from datetime import datetime
 from pathlib import Path
 
-from ..cli import MulticaCli
-from .base import Backend
+from ..cli import CreatedIssue, MulticaCli
+from .base import Backend, Reply, TriggerResult
 
 logger = logging.getLogger(__name__)
 
@@ -51,8 +51,8 @@ class MulticaBackend(Backend):
         """Return True when the Multica CLI is on PATH."""
         return shutil.which(self.cli.bin) is not None
 
-    async def trigger_agent(self, agent_id: str, text: str) -> str:
-        """Create an issue assigned to the agent; return the issue id.
+    async def trigger_agent(self, agent_id: str, text: str) -> TriggerResult:
+        """Create an issue assigned to the agent; return the issue id + created_at.
 
         The user message is written to a temp file under ``state_dir`` (inside
         the workdir, so the Multica CLI accepts the ``--description-file``
@@ -63,7 +63,7 @@ class MulticaBackend(Backend):
         desc_file.write_text(text, encoding="utf-8")
         title = self._title_from(text)
         try:
-            issue_id = await asyncio.to_thread(
+            created: CreatedIssue = await asyncio.to_thread(
                 self.cli.create_issue,
                 assignee_id=agent_id,
                 title=title,
@@ -75,10 +75,15 @@ class MulticaBackend(Backend):
                 desc_file.unlink()
             except OSError:
                 logger.debug("MulticaBackend: could not remove %s", desc_file, exc_info=True)
-        logger.info("MulticaBackend: triggered agent=%s -> issue=%s", agent_id, issue_id)
-        return issue_id
+        logger.info(
+            "MulticaBackend: triggered agent=%s -> issue=%s (created_at=%s)",
+            agent_id,
+            created.id,
+            created.created_at,
+        )
+        return TriggerResult(issue_id=created.id, created_at=created.created_at)
 
-    async def await_reply(self, issue_id: str, since: str | None = None) -> str | None:
+    async def await_reply(self, issue_id: str, since: str | None = None) -> Reply | None:
         """Return the latest agent-authored reply after ``since``, or None."""
         comments = await asyncio.to_thread(self.cli.list_comments, issue_id, since=since)
         since_ts = _parse_ts(since) if since else None
@@ -100,7 +105,7 @@ class MulticaBackend(Backend):
 
         if best is None:
             return None
-        return best.get("content") or ""
+        return Reply(content=best.get("content") or "", created_at=best.get("created_at"))
 
     def _title_from(self, text: str) -> str:
         """Derive a short issue title from the user message."""

@@ -20,7 +20,7 @@ from lark_oapi.api.im.v1.model.p2_im_message_receive_v1 import (
 )
 from lark_oapi.api.im.v1.model.user_id import UserId
 
-from hermes_feishu.channel.base import Channel, NullChannel
+from hermes_feishu.channel.base import Channel, ChannelError, NullChannel
 from hermes_feishu.channel.cards import approval_card, clarify_card, text_card
 from hermes_feishu.channel.feishu import FeishuChannel
 
@@ -197,7 +197,9 @@ async def test_send_reply_card_uses_interactive_msg_type():
     assert json.loads(req.request_body.content) == card
 
 
-async def test_send_reply_failure_does_not_raise(caplog):
+async def test_send_reply_failure_raises_channel_error(caplog):
+    """Defect 2: send_reply raises on failure so the engine can retry delivery
+    instead of silently dropping the reply. (Previously it only logged.)"""
     mock_client = MagicMock()
     mock_response = MagicMock()
     mock_response.success.return_value = False
@@ -206,8 +208,8 @@ async def test_send_reply_failure_does_not_raise(caplog):
     mock_client.im.v1.message.create.return_value = mock_response
     channel = FeishuChannel("app", "secret", client=mock_client)
 
-    with caplog.at_level("ERROR"):
-        await channel.send_reply("oc_chat", "hi")  # must not raise
+    with caplog.at_level("ERROR"), pytest.raises(ChannelError, match="send_reply failed"):
+        await channel.send_reply("oc_chat", "hi")
 
     assert any("send_reply failed" in r.message for r in caplog.records)
 
