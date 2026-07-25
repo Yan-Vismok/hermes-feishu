@@ -197,7 +197,10 @@ async def test_send_reply_card_uses_interactive_msg_type():
     assert json.loads(req.request_body.content) == card
 
 
-async def test_send_reply_failure_does_not_raise(caplog):
+async def test_send_reply_failure_raises(caplog):
+    """An API-level send failure must raise so the engine can retry / avoid
+    advancing the dedup cursor. Silently logging it (the old behavior)
+    permanently lost the reply - the engine moved the cursor past it."""
     mock_client = MagicMock()
     mock_response = MagicMock()
     mock_response.success.return_value = False
@@ -206,8 +209,8 @@ async def test_send_reply_failure_does_not_raise(caplog):
     mock_client.im.v1.message.create.return_value = mock_response
     channel = FeishuChannel("app", "secret", client=mock_client)
 
-    with caplog.at_level("ERROR"):
-        await channel.send_reply("oc_chat", "hi")  # must not raise
+    with caplog.at_level("ERROR"), pytest.raises(RuntimeError, match="send_reply failed"):
+        await channel.send_reply("oc_chat", "hi")
 
     assert any("send_reply failed" in r.message for r in caplog.records)
 

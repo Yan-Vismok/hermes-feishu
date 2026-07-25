@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 import types
 from unittest.mock import MagicMock
 
@@ -44,9 +45,14 @@ from hermes_feishu.engine import Engine
 from hermes_feishu.router import Router
 from hermes_feishu.state import BridgeState
 
-# A far-future timestamp so mock agent replies always sort after the engine's
-# poll cursor (which is real "now"). Keeps the tests deterministic and non-flaky.
+# A far-future timestamp; mock agent replies used by the non-regression tests
+# sort after any real "now" so they are trivially "new". The defect-1
+# regression test deliberately uses a far-PAST timestamp instead.
 REPLY_TS = "2030-01-01T00:00:00Z"
+# A timestamp well before any real "now" - exercises same-second / clock-skew
+# reply delivery (defect 1 regression). Under the old strict ``cts <= since``
+# filter this reply was silently dropped; under comment-id dedup it is delivered.
+REPLY_TS_PAST = "2000-01-01T00:00:00Z"
 
 ROUTE_A = AgentRoute(feishu_app_id="cli_a", multica_agent_id="agent-a-uuid", name="a")
 ROUTE_B = AgentRoute(feishu_app_id="cli_b", multica_agent_id="agent-b-uuid", name="b")
@@ -93,6 +99,42 @@ def _mock_lark_client() -> MagicMock:
     return client
 
 
+def _flaky_lark_client(fail_n: int) -> MagicMock:
+    """A mock lark client whose first ``fail_n`` send calls fail, then succeed.
+
+    Each failed call returns a response with ``success() == False`` so
+    ``FeishuChannel.send_reply`` raises (defect 2 fix); the engine retries.
+    """
+    client = MagicMock()
+
+    def fail_resp() -> MagicMock:
+        r = MagicMock()
+        r.success.return_value = False
+        r.code = 230002
+        r.msg = "transient"
+        return r
+
+    def ok_resp() -> MagicMock:
+        r = MagicMock()
+        r.success.return_value = True
+        return r
+
+    responses = [fail_resp() for _ in range(fail_n)] + [ok_resp()]
+    client.im.v1.message.create.side_effect = responses + [ok_resp() for _ in range(50)]
+    return client
+
+
+def _always_failing_lark_client() -> MagicMock:
+    """A mock lark client whose every send call fails (send_reply always raises)."""
+    client = MagicMock()
+    response = MagicMock()
+    response.success.return_value = False
+    response.code = 230002
+    response.msg = "invalid receive_id"
+    client.im.v1.message.create.return_value = response
+    return client
+
+
 class FakeMultica:
     """Configurable mock for the multica CLI subprocess boundary.
 
@@ -100,6 +142,8 @@ class FakeMultica:
     canned JSON for ``issue create`` / ``issue comment list``. ``create_replies``
     is a list of comment-list payloads consumed one per ``list`` call, so a test
     can make the agent reply on the first poll, the second, or never.
+    ``create_delay`` adds a wall-clock sleep inside ``issue create`` to simulate
+    a slow trigger (used by the TOCTOU race regression test).
     """
 
     def __init__(
@@ -109,11 +153,13 @@ class FakeMultica:
         create_replies: list[list[dict]] | None = None,
         create_rc: int = 0,
         create_stderr: str = "",
+        create_delay: float = 0.0,
     ) -> None:
         self.issue_id = issue_id
         self.create_replies = list(create_replies) if create_replies is not None else []
         self.create_rc = create_rc
         self.create_stderr = create_stderr
+        self.create_delay = create_delay
         self.calls: list[list[str]] = []
         self.created_titles: list[str] = []
         self.created_descriptions: list[str] = []
@@ -122,6 +168,8 @@ class FakeMultica:
     def __call__(self, cmd, **kwargs):  # subprocess.run signature
         self.calls.append(list(cmd))
         if cmd[1:3] == ["issue", "create"]:
+            if self.create_delay:
+                time.sleep(self.create_delay)  # runs in the to_thread worker
             if self.create_rc != 0:
                 return _completed(stdout="", stderr=self.create_stderr or "boom", rc=self.create_rc)
             # capture the title + description file content + assignee
@@ -146,27 +194,34 @@ def _build_engine(
     app_id: str = "cli_a",
     routes: list[AgentRoute] | None = None,
     fake_multica: FakeMultica | None = None,
+    mock_client: MagicMock | None = None,
     poll_interval: float = 0.01,
     poll_timeout: float = 2.0,
+    send_attempts: int = 3,
+    send_retry_backoff: float = 0.0,
+    state_dir=None,
 ) -> tuple[Engine, FeishuChannel, FakeMultica, MagicMock]:
     """Build a real engine wired with real adapters + mocked boundaries."""
     routes = routes if routes is not None else [ROUTE_A]
     fake_multica = fake_multica or FakeMultica()
+    state_dir = tmp_path if state_dir is None else state_dir
 
     # Patch subprocess.run at the CLI boundary (auto-undone by the fixture).
     monkeypatch.setattr("hermes_feishu.cli.subprocess.run", fake_multica)
 
-    mock_client = _mock_lark_client()
+    mock_client = mock_client if mock_client is not None else _mock_lark_client()
     channel = FeishuChannel(app_id, "secret", client=mock_client)
-    backend = MulticaBackend(MulticaCli("multica"), tmp_path / "state")
+    backend = MulticaBackend(MulticaCli("multica"), state_dir / "state")
     engine = Engine(
         Settings(),
         channel,
         backend,
         Router(routes),
-        BridgeState(tmp_path / "state"),
+        BridgeState(state_dir / "state"),
         poll_interval=poll_interval,
         poll_timeout=poll_timeout,
+        send_attempts=send_attempts,
+        send_retry_backoff=send_retry_backoff,
     )
     return engine, channel, fake_multica, mock_client
 
@@ -221,11 +276,13 @@ async def test_full_chain_triggers_agent_and_delivers_reply(monkeypatch, tmp_pat
     assert fake.created_descriptions == ["请帮我查一下订单 #12345"]
     assert fake.created_assignees == ["agent-a-uuid"]
 
-    # 2) polling -> multica comment list was called (with --since cursor)
+    # 2) polling -> multica comment list was called (first poll fetches all
+    #    comments on the fresh issue; no --since window, so skew/same-second
+    #    replies cannot be dropped)
     list_calls = [c for c in fake.calls if c[1:4] == ["issue", "comment", "list"]]
     assert list_calls
     assert list_calls[0][4] == "iss-1"  # issue id positional arg
-    assert "--since" in list_calls[0]
+    assert "--since" not in list_calls[0]  # first poll fetches all comments
 
     # 3) reply -> sent back to the Feishu chat as a text message
     assert "订单已查到：#12345 已发货" in _sent_texts(mock_client)
@@ -233,9 +290,10 @@ async def test_full_chain_triggers_agent_and_delivers_reply(monkeypatch, tmp_pat
     assert sent_req.request_body.receive_id == "oc_chat"
     assert sent_req.receive_id_type == "chat_id"
 
-    # 4) state recorded the mapping + advanced the cursor
+    # 4) state recorded the mapping + the delivered comment id (comment-id dedup)
     assert engine.state.has_msg("om_msg")
     assert engine.state.get_issue_id("om_msg") == "iss-1"
+    assert engine.state.get_delivered("iss-1") == "c1"
 
 
 async def test_full_chain_dedups_duplicate_message_id(monkeypatch, tmp_path):
@@ -359,3 +417,150 @@ async def test_full_chain_empty_issue_id_sends_error_notice(monkeypatch, tmp_pat
 
     assert any("触发 agent 失败" in t for t in _sent_texts(mock_client))
     assert not engine.state.has_msg("om_msg")
+
+
+# --- defect regression (KAP-19 hardening) -----------------------------------
+
+
+async def test_full_chain_delivers_reply_with_past_timestamp(monkeypatch, tmp_path):
+    """Defect 1 regression: a reply whose server ``created_at`` is at or before
+    the trigger time (same-second reply, or local clock ahead of the server)
+    must still be delivered. Under the old local-now cursor + strict
+    ``cts <= since`` filter it was silently dropped - the poll timed out and the
+    user got nothing. Comment-id dedup + fetch-all first poll fixes it."""
+    fake = FakeMultica(
+        create_replies=[
+            [
+                {
+                    "id": "c-past",
+                    "author_type": "agent",
+                    "content": "same-second/skewed reply",
+                    "created_at": REPLY_TS_PAST,  # 2000 -> well before real now
+                }
+            ]
+        ]
+    )
+    engine, channel, fake, mock_client = _build_engine(monkeypatch, tmp_path, fake_multica=fake)
+
+    await _drive(engine, channel, make_event(text="hi"))
+
+    assert "same-second/skewed reply" in _sent_texts(mock_client)
+    assert engine.state.get_delivered("iss-1") == "c-past"
+
+
+async def test_full_chain_send_failure_retries_then_delivers(monkeypatch, tmp_path):
+    """Defect 2 regression: a transient Feishu send failure is retried; once a
+    send succeeds the reply is delivered and marked delivered (cursor advances
+    only on confirmed success)."""
+    fake = FakeMultica(
+        create_replies=[
+            [
+                {
+                    "id": "c1",
+                    "author_type": "agent",
+                    "content": "retry-me",
+                    "created_at": REPLY_TS,
+                }
+            ]
+        ]
+    )
+    mock_client = _flaky_lark_client(fail_n=2)  # first 2 sends fail, 3rd succeeds
+    engine, channel, fake, mock_client = _build_engine(
+        monkeypatch,
+        tmp_path,
+        fake_multica=fake,
+        mock_client=mock_client,
+        send_attempts=3,
+        send_retry_backoff=0.0,
+    )
+
+    await _drive(engine, channel, make_event(text="hi"))
+
+    assert engine.state.get_delivered("iss-1") == "c1"  # delivered after retry
+    assert mock_client.im.v1.message.create.call_count == 3  # 2 failed + 1 success
+
+
+async def test_full_chain_send_failure_does_not_advance_delivered(monkeypatch, tmp_path):
+    """Defect 2 regression: when send keeps failing, the reply is NOT marked
+    delivered (the dedup id stays unset) so a later poll round / restart can
+    re-fetch and retry it. The old code advanced the cursor unconditionally,
+    permanently losing the reply."""
+    fake = FakeMultica(
+        create_replies=[
+            [
+                {
+                    "id": "c1",
+                    "author_type": "agent",
+                    "content": "lost?",
+                    "created_at": REPLY_TS,
+                }
+            ]
+        ]
+    )
+    mock_client = _always_failing_lark_client()
+    engine, channel, fake, mock_client = _build_engine(
+        monkeypatch,
+        tmp_path,
+        fake_multica=fake,
+        mock_client=mock_client,
+        send_attempts=2,
+        send_retry_backoff=0.0,
+        poll_interval=0.01,
+        poll_timeout=0.05,
+    )
+
+    await _drive(engine, channel, make_event(text="hi"))
+
+    # send was attempted (and retried) but never succeeded ...
+    assert mock_client.im.v1.message.create.call_count >= 2
+    # ... so the reply is NOT marked delivered and stays re-fetchable
+    assert engine.state.get_delivered("iss-1") is None
+
+
+async def test_full_chain_concurrent_duplicate_msg_id_creates_one_issue(monkeypatch, tmp_path):
+    """Defect 3 regression: a slow trigger + a WebSocket redelivery of the same
+    msg_id landing mid-trigger must create exactly one issue. The old
+    check-then-set (``has_msg`` ... ``set_msg`` straddling ``await
+    trigger_agent``) let the redelivery pass the check and create a 2nd issue.
+    The in-memory reservation closes that window."""
+    fake = FakeMultica(
+        create_delay=0.1,  # slow trigger -> 2nd event lands while 1st is mid-trigger
+        create_replies=[
+            [{"id": "c1", "author_type": "agent", "content": "ok", "created_at": REPLY_TS}]
+        ],
+    )
+    engine, channel, fake, _mock_client = _build_engine(monkeypatch, tmp_path, fake_multica=fake)
+
+    await channel.on_message(engine._on_message)
+    channel._loop = asyncio.get_running_loop()
+    # fire two events with the same msg_id back-to-back, before any await
+    channel._on_receive(make_event(msg_id="om_race", text="first"))
+    channel._on_receive(make_event(msg_id="om_race", text="second"))
+    await asyncio.sleep(0.3)
+    tasks = list(engine._tasks)
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
+
+    create_calls = [c for c in fake.calls if c[1:3] == ["issue", "create"]]
+    assert len(create_calls) == 1
+    assert fake.created_descriptions == ["first"]  # 2nd (redelivery) was dropped
+
+
+async def test_full_chain_restart_does_not_retrigger_same_msg_id(monkeypatch, tmp_path):
+    """Defect 3 / restart: the msg->issue mapping is persisted, so a process
+    restart that replays the same inbound msg_id does not create a 2nd issue
+    (persistent dedup complements the in-memory in-flight reservation)."""
+    fake = FakeMultica(
+        create_replies=[
+            [{"id": "c1", "author_type": "agent", "content": "ok", "created_at": REPLY_TS}]
+        ]
+    )
+    engine, channel, fake, _mock_client = _build_engine(monkeypatch, tmp_path, fake_multica=fake)
+    await _drive(engine, channel, make_event(msg_id="om_restart", text="first"))
+
+    # simulate a restart: brand-new engine + channel sharing the same state dir
+    engine2, channel2, fake, _mc2 = _build_engine(monkeypatch, tmp_path, fake_multica=fake)
+    await _drive(engine2, channel2, make_event(msg_id="om_restart", text="first again"))
+
+    create_calls = [c for c in fake.calls if c[1:3] == ["issue", "create"]]
+    assert len(create_calls) == 1  # restart did not re-trigger

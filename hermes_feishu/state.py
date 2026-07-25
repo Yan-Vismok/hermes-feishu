@@ -4,8 +4,11 @@ Stores bridge runtime state as JSON under the configured state directory:
 
 * ``msg_to_issue`` - maps a Feishu message id to the Multica issue id created
   for it, so a duplicate inbound message does not create a second issue.
-* ``cursors`` - maps an issue id to the RFC3339 timestamp of the last reply
-  delivered for it, so polling does not re-deliver the same reply.
+* ``delivered`` - maps an issue id to the id of the last agent comment that
+  was delivered back to the user, so polling does not re-deliver the same
+  reply. Dedup is by **comment id**, not timestamp: a timestamp cursor is
+  skew/precision fragile (same-second replies, local-vs-server clock drift),
+  whereas a comment id is an exact, server-authored handle.
 
 The lower-level :func:`ensure_state_dir` / :func:`load_json` / :func:`save_json`
 helpers are kept for other modules and tests.
@@ -44,7 +47,7 @@ def save_json(path: str | Path, data: Any) -> None:
 
 
 class BridgeState:
-    """Persistent bridge state: message->issue dedup + per-issue poll cursor."""
+    """Persistent bridge state: message->issue dedup + per-issue delivered id."""
 
     FILENAME = "bridge_state.json"
 
@@ -56,7 +59,7 @@ class BridgeState:
             data = {}
         self._data: dict[str, Any] = {
             "msg_to_issue": data.get("msg_to_issue") or {},
-            "cursors": data.get("cursors") or {},
+            "delivered": data.get("delivered") or {},
         }
 
     # -- message -> issue dedup -------------------------------------------
@@ -74,15 +77,19 @@ class BridgeState:
         self._data["msg_to_issue"][msg_id] = issue_id
         self._save()
 
-    # -- poll cursor ------------------------------------------------------
+    # -- delivered-comment dedup ------------------------------------------
 
-    def get_cursor(self, issue_id: str) -> str | None:
-        """Return the last-delivered reply timestamp for ``issue_id``."""
-        return self._data["cursors"].get(issue_id)
+    def get_delivered(self, issue_id: str) -> str | None:
+        """Return the id of the last agent comment delivered for ``issue_id``."""
+        return self._data["delivered"].get(issue_id)
 
-    def set_cursor(self, issue_id: str, cursor: str) -> None:
-        """Record the cursor (last reply timestamp) for ``issue_id``."""
-        self._data["cursors"][issue_id] = cursor
+    def set_delivered(self, issue_id: str, comment_id: str) -> None:
+        """Record the last delivered agent comment id for ``issue_id``.
+
+        Only called after the reply is confirmed sent to the user, so a send
+        failure never marks a reply as delivered (it stays re-fetchable).
+        """
+        self._data["delivered"][issue_id] = comment_id
         self._save()
 
     def _save(self) -> None:
