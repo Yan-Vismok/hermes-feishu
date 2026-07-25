@@ -14,7 +14,7 @@ M1-D 在此基础上：
 - **代码行为审查**：发现并修复 1 个异步异常静默吞掉的缺陷（架构师在 PR #3 review 中提出、M1-C 未处理），补回归测试。
 - **质量门禁归零**：修复 `ruff check` 3 处 lint、`ruff format --check` 12 处格式问题（含 Windows CRLF 行尾漂移），新增 `.gitattributes` 锁定 LF。
 
-测试总数 **43 → 63**（+20）。
+测试总数 **43 → 63**（M1-D, +20）**→ 69**（M1-E, +6 可靠性回归；见 §6.3）。
 
 ## 2. 测试环境
 
@@ -74,13 +74,13 @@ M1-D 在此基础上：
 
 ```
 $ pytest -q
-63 passed, 2 warnings in ~9s
+69 passed, 7 warnings in ~11s（7 条 warnings 均为 lark-oapi 上游库自身）
 
 $ ruff check .
 All checks passed!
 
 $ ruff format --check .
-24 files already formatted
+25 files already formatted
 
 $ python -m hermes_feishu          # dry-run 冒烟
 Hermes-Feishu bridge (dry-run: FEISHU_APP_ID/SECRET not set)
@@ -110,14 +110,29 @@ Hermes-Feishu bridge (dry-run: FEISHU_APP_ID/SECRET not set)
 - Windows `core.autocrlf=true` 检出时 LF→CRLF，导致本地 `ruff format` 误报全量文件需重排（仓库 blob 实为 LF，CI/Linux 不受影响）。
 - **修复**：全量 `ruff format`（+74/−40，纯机械）；新增 `.gitattributes`（`* text=auto eol=lf`）锁定 LF，根除跨平台行尾漂移。
 
-### 6.2 已知问题（本 PR 不处理，登记跟进）
+### 6.2 已知问题（登记跟进）
+
+> M1-E（KAP-25）已修复原 11:48 审查标记的 3 个引擎缺陷 + `cli.py` 编码（见 §6.3），下表移除已修项（原 #2「`send_reply` 失败只 log 不 raise」即缺陷 2，已改为抛 `ChannelError` + 引擎重试）。缺陷 1（游标秒精度/时钟偏移丢回复）、缺陷 3（trigger TOCTOU 重复建 issue）经审查确认在本 PR 已彻底修复，不作为遗留项登记。
 
 | # | 问题 | 影响 | 建议 / 时机 |
 |---|---|---|---|
 | 1 | `FeishuChannel.stop()` 依赖 lark 私有 `ws._disconnect`，不 join 线程、不复位状态 | 重启不干净 | M1 单进程常驻可接受；M2/M3 重启场景再处理（架构师 PR#3 review 已记） |
-| 2 | `send_reply` 失败只 log 不 raise | 引擎拿不到失败信号、无法重试 | M1 可接受；需重试时再定 |
-| 3 | 引擎须 `on_message` 先于 `start()`，否则首批消息 drop | 启动顺序约束 | `__main__.py` 顺序正确，已守稳；提醒勿反序 |
-| 4 | lark-oapi 两条 `DeprecationWarning` | 无功能影响 | 上游库问题，待 lark-oapi 升级 |
+| 2 | 引擎须 `on_message` 先于 `start()`，否则首批消息 drop | 启动顺序约束 | `__main__.py` 顺序正确，已守稳；提醒勿反序 |
+| 3 | lark-oapi 两条 `DeprecationWarning` | 无功能影响 | 上游库问题，待 lark-oapi 升级 |
+
+### 6.3 M1-E 引擎可靠性修复（KAP-25，live E2E 前必修）
+
+11:48 代码行为审查标记的 3 个引擎缺陷在 M1-D 中未修，外加架构师 PR#4 review #1 的 `cli.py` subprocess 编码问题。这些在 mock 下不暴露，但真实 E2E 会直接导致「用户收不到 agent 回复」或回复丢失 / 重复建 issue。M1-E 修复如下，每项均配回归测试（旧代码失败、新代码通过）：
+
+| 缺陷 | 现象 | 修复 |
+|---|---|---|
+| 1（严重）回复被永久跳过 | `_utcnow_iso()` 秒精度 + 触发后 `set_cursor(local now)` + `await_reply` 的 `cts <= since` 严格过滤；agent 回复落触发同秒、或本机时钟快于服务端 ≥1s 时被跳过，轮询空转至 600s 超时丢弃 | 初始游标改用 issue 的**服务端** `created_at`（经 `trigger_agent` 透出）；投递回复后游标设为该回复的**服务端** `created_at`；过滤保持 `<=`（去重正确）。消除时钟偏移与秒精度丢回复 |
+| 2（严重）发送失败丢回复 | `_poll_and_reply` 在吞异常的 `_safe_send` 后**无条件** `set_cursor` 推进游标；发送失败时回复被消费、无重试 | `send_reply` 失败抛 `ChannelError`；新增 `_deliver_reply` 有限次重试（+线性退避）；**仅发送成功才推进游标**；仍失败则保留游标不消费 + 告警，下个轮询周期重取重投 |
+| 3（中）重复建 issue | `_on_message` 的 `has_msg` 检查 -> `await trigger_agent`（让出事件循环）-> `set_msg` 存在 TOCTOU；WS 重投递同一 msg_id 且首条仍阻塞在 trigger 时建第二个 issue | trigger 前**先预订** msg_id（`BridgeState.reserve_msg`，内存态 in-flight set，不持久化以免崩溃永久阻塞）；trigger 失败则 `release_msg` 清预订以允许重试 |
+| 4 `cli.py` 编码 | `subprocess.run(..., text=True)` 用 locale 编码；非 UTF-8 Windows 下 agent 中文回复 stdout 经 `list_comments` 捕获会 mojibake / `UnicodeDecodeError` | `subprocess.run(..., encoding="utf-8", errors="replace")` |
+
+回归测试：`test_engine_seeds_cursor_from_server_issue_time_not_local_now`（缺陷 1，时钟偏移）、`test_engine_retries_send_then_delivers_and_advances_cursor` + `test_engine_keeps_cursor_when_send_always_fails`（缺陷 2）、`test_engine_no_duplicate_issue_on_redelivery_while_trigger_in_flight`（缺陷 3，TOCTOU）、`test_run_decodes_utf8_under_non_utf8_locale`（缺陷 4，非 UTF-8 locale）。均已在旧逻辑上验证失败、新代码通过。
+
 
 ## 7. 实时 E2E 联调状态：待用户 A/B
 
@@ -141,7 +156,7 @@ mock 链路（飞书事件 + multica CLI）已全量覆盖且通过；**真实�
 python -m venv .venv && .venv/Scripts/python -m pip install -e ".[dev]"   # Windows
 # 或: source .venv/bin/activate && pip install -e ".[dev]"                # Linux/mac
 
-pytest -q                  # 63 用例
+pytest -q                  # 69 用例
 ruff check .               # lint
 ruff format --check .      # 格式
 python -m hermes_feishu    # dry-run 冒烟
@@ -151,4 +166,4 @@ python -m hermes_feishu    # dry-run 冒烟
 
 ## 9. 结论
 
-M1 全链路（飞书收发 / Multica 触发+轮询 / 路由 / 防重复 / 引擎编排）已有 63 条测试覆盖，其中 8 条为真实适配器全链路集成测试，验证「消息入 → agent 触发 → 回复出」端到端可用。lint/格式门禁归零。审查发现 1 个异步异常静默缺陷并已修复+回归。**mock 层面 M1-D 完成**；真实 E2E 联调待用户 A/B 配置飞书应用与本机登录后补验。
+M1 全链路（飞书收发 / Multica 触发+轮询 / 路由 / 防重复 / 引擎编排）已有 69 条测试覆盖（含 6 条 M1-E 可靠性回归），其中 8 条为真实适配器全链路集成测试，验证「消息入 → agent 触发 → 回复出」端到端可用。lint/格式门禁归零。审查发现 1 个异步异常静默缺陷并已修复+回归。**mock 层面 M1-D 完成**；真实 E2E 联调待用户 A/B 配置飞书应用与本机登录后补验。

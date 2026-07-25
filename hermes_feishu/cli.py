@@ -14,6 +14,7 @@ import json
 import logging
 import subprocess
 import sys
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -25,6 +26,19 @@ logger = logging.getLogger(__name__)
 
 class MulticaCliError(RuntimeError):
     """Raised when a ``multica`` CLI invocation fails or returns bad output."""
+
+
+@dataclass
+class CreatedIssue:
+    """A newly created Multica issue.
+
+    Carries the issue id plus its **server-side** ``created_at`` (when the CLI
+    returns it) so callers can seed timestamps from server time rather than the
+    local clock.
+    """
+
+    id: str
+    created_at: str | None = None
 
 
 class MulticaCli:
@@ -39,14 +53,22 @@ class MulticaCli:
         self.cwd = str(cwd) if cwd else None
 
     def _run(self, args: list[str]) -> Any:
-        """Run ``multica <args...>`` and return parsed JSON output."""
+        """Run ``multica <args...>`` and return parsed JSON output.
+
+        stdout is decoded as UTF-8 explicitly (with ``errors="replace"``) rather
+        than relying on the host locale. On a non-UTF-8 Windows codepage
+        ``text=True`` alone would decode the Multica CLI's UTF-8 output (e.g. an
+        agent reply containing Chinese) using the locale codepage and produce
+        mojibake before it ever reaches ``json.loads``.
+        """
         cmd = [self.bin, *args]
         logger.debug("MulticaCli run: %s", " ".join(cmd))
         try:
             proc = subprocess.run(
                 cmd,
                 capture_output=True,
-                text=True,
+                encoding="utf-8",
+                errors="replace",
                 cwd=self.cwd,
                 check=False,
             )
@@ -74,8 +96,8 @@ class MulticaCli:
         title: str,
         description_file: str | Path,
         status: str = "todo",
-    ) -> str:
-        """Create an issue assigned to an agent; return the new issue id."""
+    ) -> CreatedIssue:
+        """Create an issue assigned to an agent; return the new issue id + created_at."""
         result = self._run(
             [
                 "issue",
@@ -94,7 +116,7 @@ class MulticaCli:
         )
         if not isinstance(result, dict) or not result.get("id"):
             raise MulticaCliError(f"multica issue create returned no id: {result!r}")
-        return str(result["id"])
+        return CreatedIssue(id=str(result["id"]), created_at=result.get("created_at"))
 
     def list_comments(self, issue_id: str, *, since: str | None = None) -> list[dict]:
         """List comments on an issue, optionally since an RFC3339 timestamp."""

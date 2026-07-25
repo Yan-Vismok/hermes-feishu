@@ -20,6 +20,15 @@ logger = logging.getLogger(__name__)
 MessageHandler = Callable[[str, str, str, str], Awaitable[None] | None]
 
 
+class ChannelError(RuntimeError):
+    """Raised by :meth:`Channel.send_reply` when delivery fails.
+
+    Surfacing send failures (instead of only logging them) lets the engine
+    retry delivery and avoid consuming/losing a reply when the channel is
+    temporarily unavailable.
+    """
+
+
 class Channel(ABC):
     """Abstract bidirectional message channel."""
 
@@ -50,7 +59,11 @@ class Channel(ABC):
         text: str,
         card: dict[str, Any] | None = None,
     ) -> None:
-        """Send a text reply, or an interactive card when ``card`` is given."""
+        """Send a text reply, or an interactive card when ``card`` is given.
+
+        Raises :class:`ChannelError` when the channel rejects the message, so
+        the engine can retry instead of silently dropping it.
+        """
 
 
 class NullChannel(Channel):

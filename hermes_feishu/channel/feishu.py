@@ -31,7 +31,7 @@ from lark_oapi.api.im.v1 import (
     P2ImMessageReceiveV1,
 )
 
-from .base import Channel, MessageHandler
+from .base import Channel, ChannelError, MessageHandler
 
 logger = logging.getLogger(__name__)
 
@@ -248,7 +248,11 @@ class FeishuChannel(Channel):
         text: str,
         card: dict[str, Any] | None = None,
     ) -> None:
-        """Send a text reply, or an interactive card when ``card`` is given."""
+        """Send a text reply, or an interactive card when ``card`` is given.
+
+        Raises :class:`ChannelError` when Feishu rejects the message, so the
+        engine can retry delivery instead of silently dropping the reply.
+        """
         if self._client is None:
             raise RuntimeError("FeishuChannel.send_reply() called before start()")
 
@@ -273,10 +277,8 @@ class FeishuChannel(Channel):
         # lark's client call is synchronous (blocking HTTP); offload it.
         response = await asyncio.to_thread(self._client.im.v1.message.create, request)
         if not response.success():
-            logger.error(
-                "FeishuChannel: send_reply failed code=%s msg=%s",
-                getattr(response, "code", "?"),
-                getattr(response, "msg", "?"),
-            )
-        else:
-            logger.info("FeishuChannel: sent %s to chat=%s", msg_type, chat_id)
+            code = getattr(response, "code", "?")
+            msg = getattr(response, "msg", "?")
+            logger.error("FeishuChannel: send_reply failed code=%s msg=%s", code, msg)
+            raise ChannelError(f"send_reply failed code={code} msg={msg}")
+        logger.info("FeishuChannel: sent %s to chat=%s", msg_type, chat_id)
