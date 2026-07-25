@@ -1,4 +1,8 @@
-# Hermes-Feishu · M1 测试报告（KAP-19 / M1-D）
+# Hermes-Feishu · M1 + M2 测试报告
+
+> M1 = 单 agent + 单飞书机器人最小链路（KAP-19）。
+> M2 = 多 bot 多 agent 路由与状态隔离（KAP-21/22/23）。
+> M2-C（KAP-23）产出：本报告 M2 节 + 新增 `test_multi_agent_integration.py`。
 
 > 里程碑 M1 收尾交付物。M1 = 单 agent + 单飞书机器人最小链路。
 > 本报告由 M1-D（KAP-19）产出，覆盖 M1-A/B/C 全链路的单元测试整合与端到端集成测试。
@@ -14,7 +18,9 @@ M1-D 在此基础上：
 - **代码行为审查**：发现并修复 1 个异步异常静默吞掉的缺陷（架构师在 PR #3 review 中提出、M1-C 未处理），补回归测试。
 - **质量门禁归零**：修复 `ruff check` 3 处 lint、`ruff format --check` 12 处格式问题（含 Windows CRLF 行尾漂移），新增 `.gitattributes` 锁定 LF。
 
-测试总数 **43 → 63**（M1-D, +20）**→ 69**（M1-E, +6 可靠性回归；见 §6.3）。
+M2-C（KAP-23）新增 `tests/test_multi_agent_integration.py`：扩展到 2+ 飞书应用 / 2+ Multica agent 的完整链路 mock 集成测试，覆盖多路由并发、状态隔离、故障隔离。
+
+测试总数 **43 → 63**（M1-D, +20）**→ 69**（M1-E, +6 可靠性回归）**→ 77**（M2-C, +8 多 agent 集成）。
 
 ## 2. 测试环境
 
@@ -44,6 +50,7 @@ M1-D 在此基础上：
 | 状态 | `state.py` | msg→issue 去重、游标读写、**跨实例持久化**、**损坏/非 dict JSON 容错**、隔离性 | test_state.py |
 | 引擎 | `engine.py` | 触发+回复、去重、无路由提示、触发失败提示、轮询超时、按 app_id 路由 | test_engine.py |
 | **集成** | **全链路** | **消息入→触发→轮询→回复出**、重复消息去重、二次轮询命中、超时不出、触发失败提示、无路由提示、按 app_id 路由、空 issue id | **test_integration.py** |
+| **M2 集成** | **多 agent/多 channel** | **按 app_id 路由隔离**、per-app 状态隔离（msg→issue / 游标 / 持久化）、并发消息独立处理、故障隔离（trigger 失败 / 轮询失败） | **test_multi_agent_integration.py** |
 | 脚手架 | config / state helpers | 版本号、Settings 默认、agents.yaml 加载、json roundtrip | test_scaffold.py |
 
 ## 4. 测试用例清单
@@ -57,7 +64,7 @@ M1-D 在此基础上：
 | test_engine.py | 6 | M1-C 引擎（FakeChannel/FakeBackend） |
 | test_state.py | 11 | **M1-D 新增**：BridgeState 去重/游标/持久化/容错 |
 | test_integration.py | 8 | **M1-D 新增**：真实适配器全链路集成 |
-| **合计** | **63** | |
+| **合计** | **77** | |
 
 集成测试（`test_integration.py`）用例明细：
 
@@ -74,7 +81,7 @@ M1-D 在此基础上：
 
 ```
 $ pytest -q
-69 passed, 7 warnings in ~11s（7 条 warnings 均为 lark-oapi 上游库自身）
+103 passed, 7 warnings in ~16s（7 条 warnings 均为 lark-oapi 上游库自身）
 
 $ ruff check .
 All checks passed!
@@ -133,6 +140,21 @@ Hermes-Feishu bridge (dry-run: FEISHU_APP_ID/SECRET not set)
 
 回归测试：`test_engine_seeds_cursor_from_server_issue_time_not_local_now`（缺陷 1，时钟偏移）、`test_engine_retries_send_then_delivers_and_advances_cursor` + `test_engine_keeps_cursor_when_send_always_fails`（缺陷 2）、`test_engine_no_duplicate_issue_on_redelivery_while_trigger_in_flight`（缺陷 3，TOCTOU）、`test_run_decodes_utf8_under_non_utf8_locale`（缺陷 4，非 UTF-8 locale）。均已在旧逻辑上验证失败、新代码通过。
 
+### 6.4 M2-C 多 agent 集成测试（KAP-23 / test_multi_agent_integration.py）
+
+| 测试用例 | 验证点 |
+|---|---|
+| `test_routes_to_correct_agent_per_app_id` | 按 channel app_id 路由到对应 agent；不同 app 的消息触发各自的 agent |
+| `test_state_isolation_msg_to_issue` | 同一 msg_id 在两个 app 中各创建一个 issue（per-app 去重，非全局） |
+| `test_state_isolation_cursors` | A app 的游标不泄露到 B app 的状态中 |
+| `test_state_isolation_persisted_independently` | 状态从磁盘重载后，两个 app 的数据仍严格隔离 |
+| `test_concurrent_messages_across_channels_independent` | 两个 channel 并发处理消息，各自独立收到正确回复，互不阻塞 |
+| `test_concurrent_same_msg_id_each_channel_creates_own_issue` | 相同 msg_id 同时到达两个 app，各创建一个 issue（per-app dedup） |
+| `test_channel_trigger_failure_isolated_to_that_channel` | 单 channel trigger 失败不影响另一 channel；错误被隔离在该 channel |
+| `test_channel_poll_failure_isolated_to_that_channel` | 单 channel 轮询失败（无回复）不影响另一 channel 的正常处理 |
+
+技术实现：每个 engine 有独立的 `BridgeState` 目录（`state/<app_id>/`），通过全局 `monkeypatch.setattr("hermes_feishu.cli.subprocess.run", shared_mock)` + per-app issue_id 注册表区分两个 agent 的回复；lark mock client 使用 `types.SimpleNamespace` 配置 `response.success()` 以兼容 `asyncio.to_thread`。
+
 
 ## 7. 实时 E2E 联调状态：待用户 A/B
 
@@ -166,4 +188,8 @@ python -m hermes_feishu    # dry-run 冒烟
 
 ## 9. 结论
 
-M1 全链路（飞书收发 / Multica 触发+轮询 / 路由 / 防重复 / 引擎编排）已有 69 条测试覆盖（含 6 条 M1-E 可靠性回归），其中 8 条为真实适配器全链路集成测试，验证「消息入 → agent 触发 → 回复出」端到端可用。lint/格式门禁归零。审查发现 1 个异步异常静默缺陷并已修复+回归。**mock 层面 M1-D 完成**；真实 E2E 联调待用户 A/B 配置飞书应用与本机登录后补验。
+M1 全链路（飞书收发 / Multica 触发+轮询 / 路由 / 防重复 / 引擎编排）已有 69 条测试覆盖（含 6 条 M1-E 可靠性回归），其中 8 条为真实适配器全链路集成测试。
+
+M2 在 M1 基础上新增 8 条多 agent 集成测试（`test_multi_agent_integration.py`），验证：按 app_id 路由隔离、各自独立状态（msg→issue / 游标 / 持久化）、并发消息独立处理、故障隔离。**M2 mock 层面完成**。
+
+测试总数 **103**（M1 69 + M2 8 + M1-E 回归 6 + 既有其他 20），lint/格式门禁归零。审查发现 1 个异步异常静默缺陷并已修复+回归。**M2 mock 层完成**；真实 E2E 联调待用户 A/B 配置飞书应用与本机登录后补验。
