@@ -186,6 +186,20 @@ python -m hermes_feishu    # dry-run 冒烟
 
 > Windows 长路径注意：lark-oapi 包内嵌套较深，venv 若放在超长工作目录下可能触发 260 字符路径限制；可将 venv 置于短路径规避（与本项目代码无关）。
 
+## M3-B interactive confirmation cards
+
+- Confirmation templates carry confirm/reject actions plus issue, chat,
+  message, and correlation identifiers.
+- Mocked lark-oapi callbacks are parsed into `CardAction` and bridged to a
+  Multica issue comment with persisted duplicate suppression.
+- Callback tokens and raw event payloads are not logged.
+- `tests/test_card_confirmation.py` covers template shape, parsing, both
+  outcomes, UTF-8 comment files, and repeated callback delivery.
+
+This is mock-boundary verification, not live E2E. A published Feishu app,
+credentials, card-action event delivery, and authenticated `multica login` are
+still required for live verification.
+
 ## 9. 结论
 
 M1 全链路（飞书收发 / Multica 触发+轮询 / 路由 / 防重复 / 引擎编排）已有 69 条测试覆盖（含 6 条 M1-E 可靠性回归），其中 8 条为真实适配器全链路集成测试。

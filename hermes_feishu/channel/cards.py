@@ -80,6 +80,55 @@ def approval_card(
     }
 
 
+def confirmation_card(
+    title: str,
+    *,
+    issue_id: str,
+    chat_id: str,
+    msg_id: str = "",
+    correlation_id: str = "",
+    message: str | None = None,
+    summary: str | None = None,
+) -> dict[str, Any]:
+    """Build a confirm/reject card tied to a Multica issue."""
+    correlation_id = correlation_id or msg_id
+    context = {
+        "issue_id": issue_id,
+        "chat_id": chat_id,
+        "msg_id": msg_id,
+        "correlation_id": correlation_id,
+    }
+    elements: list[dict[str, Any]] = []
+    if message:
+        elements.append({"tag": "div", "text": {"tag": "lark_md", "content": message}})
+    if summary:
+        elements.append({"tag": "note", "elements": [{"tag": "plain_text", "content": summary}]})
+    elements.append(
+        {
+            "tag": "action",
+            "actions": [
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": "Confirm"},
+                    "type": "primary",
+                    "value": {**context, "action": "confirm"},
+                },
+                {
+                    "tag": "button",
+                    "text": {"tag": "plain_text", "content": "Reject"},
+                    "type": "danger",
+                    "value": {**context, "action": "reject"},
+                },
+            ],
+        }
+    )
+    return {
+        "config": {"wide_screen_mode": True},
+        "header": {"title": {"tag": "plain_text", "content": title}},
+        "elements": elements,
+    }
+
+
 def clarify_card(title: str, body: str, hint: str = "请直接回复补充信息") -> dict[str, Any]:
     """Build a clarification-request card (M3 skeleton).
 

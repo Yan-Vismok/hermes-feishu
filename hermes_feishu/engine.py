@@ -22,7 +22,7 @@ import logging
 from datetime import UTC, datetime
 
 from .backend.base import Backend
-from .channel.base import Channel
+from .channel.base import CardAction, Channel
 from .config import Settings
 from .router import Router
 from .state import BridgeState
@@ -71,9 +71,27 @@ class Engine:
     async def start(self) -> None:
         """Register the inbound handler, start the channel, and run until stopped."""
         await self.channel.on_message(self._on_message)
+        await self.channel.on_card_action(self._on_card_action)
         logger.info("Engine.start() with %d agent route(s).", len(self.router.routes()))
         await self.channel.start()
         await self._stop.wait()
+
+    async def _on_card_action(self, event: CardAction) -> None:
+        """Append a confirm/reject result once for each callback event."""
+        if not self.state.reserve_callback(event.event_id):
+            logger.info("Engine: duplicate card callback=%s; skipping", event.event_id)
+            return
+        label = "confirmed" if event.action == "confirm" else "rejected"
+        content = f"Feishu user {label} this request."
+        if event.correlation_id:
+            content += f" Correlation: `{event.correlation_id}`."
+        try:
+            await self.backend.append_comment(event.issue_id, content)
+        except Exception:
+            self.state.release_callback(event.event_id)
+            logger.exception("Engine: failed to append card callback for issue=%s", event.issue_id)
+            raise
+        self.state.commit_callback(event.event_id, event.issue_id)
 
     async def stop(self) -> None:
         """Signal the engine and channel to shut down."""

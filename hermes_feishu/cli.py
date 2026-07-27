@@ -133,6 +133,22 @@ class MulticaCli:
             return result.get("comments") or result.get("data") or []
         return []
 
+    def add_comment(self, issue_id: str, *, content_file: str) -> dict:
+        """Append a comment using a UTF-8 file (required for Windows safety)."""
+        result = self._run(
+            [
+                "issue",
+                "comment",
+                "add",
+                issue_id,
+                "--content-file",
+                content_file,
+                "--output",
+                "json",
+            ]
+        )
+        return result if isinstance(result, dict) else {}
+
 
 def build_parser() -> argparse.ArgumentParser:
     """Build the top-level argument parser."""
