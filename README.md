@@ -204,8 +204,9 @@ Starting from M3, Hermes-Feishu supports group chat scenarios:
 
 - Only one bot per app can be @mentioned; if multiple bots share a group,
   each bot processes only messages that mention it.
-- The bridge does not yet support card-action callbacks (approve/reject
-  buttons); that is tracked in M3-B.
+- Card-action callbacks (confirm/reject) are supported in mock mode (PR #13).
+  Real E2E verification requires a published Feishu app with card action event
+  delivery, valid credentials, and local `multica login`.
 - Real Feishu credentials and a group chat with the bot installed are
   required for end-to-end verification. Mock tests cover the parsing and
   filtering logic.
