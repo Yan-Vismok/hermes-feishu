@@ -74,6 +74,10 @@ class Backend(ABC):
         advance the cursor to it.
         """
 
+    async def append_comment(self, issue_id: str, content: str) -> None:
+        """Append a user interaction result to an existing work item."""
+        raise NotImplementedError(f"{self.name} does not support comments")
+
 
 class NullBackend(Backend):
     """No-op backend used for tests and dry runs."""
@@ -86,3 +90,6 @@ class NullBackend(Backend):
 
     async def await_reply(self, issue_id: str, since: str | None = None) -> Reply | None:
         return None
+
+    async def append_comment(self, issue_id: str, content: str) -> None:
+        logger.info("NullBackend.append_comment(issue=%s)", issue_id)

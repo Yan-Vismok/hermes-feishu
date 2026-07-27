@@ -84,11 +84,13 @@ class BridgeState:
         self._data: dict[str, Any] = {
             "msg_to_issue": data.get("msg_to_issue") or {},
             "cursors": data.get("cursors") or {},
+            "card_callbacks": data.get("card_callbacks") or {},
         }
         # In-flight trigger reservations (msg_id set). In-memory only: not
         # persisted, so a crash mid-trigger does not permanently block a
         # message. The committed msg_to_issue map is what survives restarts.
         self._inflight: set[str] = set()
+        self._callback_inflight: set[str] = set()
 
     # -- message -> issue dedup -------------------------------------------
 
@@ -153,6 +155,25 @@ class BridgeState:
         """Record the cursor (last reply timestamp) for ``issue_id``."""
         self._data["cursors"][issue_id] = cursor
         self._save()
+
+    # -- card callback dedup ---------------------------------------------
+
+    def reserve_callback(self, event_id: str) -> bool:
+        """Reserve a callback key, rejecting persisted or concurrent duplicates."""
+        if not event_id or event_id in self._data["card_callbacks"]:
+            return False
+        if event_id in self._callback_inflight:
+            return False
+        self._callback_inflight.add(event_id)
+        return True
+
+    def commit_callback(self, event_id: str, issue_id: str) -> None:
+        self._callback_inflight.discard(event_id)
+        self._data["card_callbacks"][event_id] = issue_id
+        self._save()
+
+    def release_callback(self, event_id: str) -> None:
+        self._callback_inflight.discard(event_id)
 
     def _save(self) -> None:
         save_json(self.path, self._data)

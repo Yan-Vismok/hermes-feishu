@@ -30,8 +30,20 @@ from lark_oapi.api.im.v1 import (
     CreateMessageRequestBody,
     P2ImMessageReceiveV1,
 )
+from lark_oapi.event.callback.model.p2_card_action_trigger import (
+    P2CardActionTrigger,
+    P2CardActionTriggerResponse,
+)
 
-from .base import Channel, ChannelError, ChatMessage, Mention, MessageHandler
+from .base import (
+    CardAction,
+    CardActionHandler,
+    Channel,
+    ChannelError,
+    ChatMessage,
+    Mention,
+    MessageHandler,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -62,6 +74,7 @@ class FeishuChannel(Channel):
         self._ws_client = ws_client
         self._log_level = log_level
         self._handler: MessageHandler | None = None
+        self._card_action_handler: CardActionHandler | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
         self._ws_thread: threading.Thread | None = None
 
@@ -72,6 +85,55 @@ class FeishuChannel(Channel):
     async def on_message(self, handler: MessageHandler) -> None:
         """Register the inbound-message callback."""
         self._handler = handler
+
+    async def on_card_action(self, handler: CardActionHandler) -> None:
+        self._card_action_handler = handler
+
+    @staticmethod
+    def parse_card_action(event: P2CardActionTrigger) -> CardAction | None:
+        """Convert lark's callback payload to the channel-neutral contract."""
+        data = getattr(event, "event", None)
+        action = getattr(data, "action", None)
+        value = getattr(action, "value", None)
+        if not isinstance(value, dict):
+            return None
+        action_name = value.get("action")
+        issue_id = value.get("issue_id")
+        if action_name not in {"confirm", "reject"} or not issue_id:
+            return None
+        context = getattr(data, "context", None)
+        operator = getattr(data, "operator", None)
+        correlation_id = str(value.get("correlation_id") or value.get("msg_id") or "")
+        operator_id = getattr(operator, "open_id", None) or getattr(operator, "user_id", None) or ""
+        header = getattr(event, "header", None)
+        event_id = str(getattr(header, "event_id", None) or getattr(event, "event_id", None) or "")
+        if not event_id:
+            event_id = ":".join((str(issue_id), correlation_id, str(operator_id), str(action_name)))
+        return CardAction(
+            action=str(action_name),
+            issue_id=str(issue_id),
+            chat_id=str(value.get("chat_id") or getattr(context, "open_chat_id", None) or ""),
+            msg_id=str(value.get("msg_id") or getattr(context, "open_message_id", None) or ""),
+            correlation_id=correlation_id,
+            event_id=event_id,
+            operator_id=str(operator_id),
+        )
+
+    def _on_card_action(self, event: P2CardActionTrigger) -> P2CardActionTriggerResponse:
+        parsed = self.parse_card_action(event)
+        if parsed is None or self._card_action_handler is None:
+            logger.warning("FeishuChannel: dropped invalid or unhandled card callback")
+            return P2CardActionTriggerResponse()
+        try:
+            result = self._card_action_handler(parsed)
+        except Exception:
+            logger.exception("FeishuChannel: card action handler raised")
+        else:
+            if inspect.isawaitable(result):
+                self._schedule_async(result)
+        return P2CardActionTriggerResponse(
+            {"toast": {"type": "success", "content": "Action received"}}
+        )
 
     @staticmethod
     def parse_event(event: P2ImMessageReceiveV1) -> tuple[str, str, str, str] | None:
@@ -318,6 +380,7 @@ class FeishuChannel(Channel):
             dispatcher = (
                 lark.EventDispatcherHandler.builder("", "")
                 .register_p2_im_message_receive_v1(self._on_receive)
+                .register_p2_card_action_trigger(self._on_card_action)
                 .build()
             )
             self._ws_client = lark.ws.Client(

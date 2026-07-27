@@ -21,6 +21,22 @@ logger = logging.getLogger(__name__)
 MessageHandler = Callable[[str, str, str, str], Awaitable[None] | None]
 
 
+@dataclass(frozen=True)
+class CardAction:
+    """Transport-neutral interactive-card callback."""
+
+    action: str
+    issue_id: str
+    chat_id: str = ""
+    msg_id: str = ""
+    correlation_id: str = ""
+    event_id: str = ""
+    operator_id: str = ""
+
+
+CardActionHandler = Callable[[CardAction], Awaitable[None] | None]
+
+
 @dataclass
 class Mention:
     """A single @mention in a group chat message.
@@ -102,6 +118,10 @@ class Channel(ABC):
         event loop.
         """
 
+    async def on_card_action(self, handler: CardActionHandler) -> None:
+        """Register an interactive-card callback handler."""
+        logger.debug("%s does not support card callbacks", self.name)
+
     @abstractmethod
     async def send_reply(
         self,
@@ -123,6 +143,7 @@ class NullChannel(Channel):
 
     def __init__(self) -> None:
         self._handler: MessageHandler | None = None
+        self._card_action_handler: CardActionHandler | None = None
 
     async def start(self) -> None:
         logger.info("NullChannel.start()")
@@ -132,6 +153,9 @@ class NullChannel(Channel):
 
     async def on_message(self, handler: MessageHandler) -> None:
         self._handler = handler
+
+    async def on_card_action(self, handler: CardActionHandler) -> None:
+        self._card_action_handler = handler
 
     async def send_reply(
         self,

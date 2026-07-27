@@ -107,6 +107,19 @@ class MulticaBackend(Backend):
             return None
         return Reply(content=best.get("content") or "", created_at=best.get("created_at"))
 
+    async def append_comment(self, issue_id: str, content: str) -> None:
+        """Append a card result without exposing it on the command line."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        content_file = self.state_dir / f"comment_{uuid.uuid4().hex}.md"
+        content_file.write_text(content, encoding="utf-8")
+        try:
+            await asyncio.to_thread(self.cli.add_comment, issue_id, content_file=str(content_file))
+        finally:
+            try:
+                content_file.unlink()
+            except OSError:
+                logger.debug("MulticaBackend: could not remove %s", content_file, exc_info=True)
+
     def _title_from(self, text: str) -> str:
         """Derive a short issue title from the user message."""
         first = (text or "").strip().splitlines()[0] if (text or "").strip() else ""

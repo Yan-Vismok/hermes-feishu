@@ -5,6 +5,19 @@ bot**, enabling bidirectional messaging. Users chat with a Feishu bot; the bridg
 routes the message to the right Multica agent, runs it, and delivers the agent's
 reply back to the Feishu chat.
 
+## Interactive confirmations (M3-B)
+
+`confirmation_card()` creates an interactive card with confirm and reject
+buttons. Each action carries the target Multica `issue_id` plus Feishu
+`chat_id`, `msg_id`, and a correlation id. The WebSocket callback is converted
+to a transport-neutral `CardAction`; the engine appends the result to the
+existing Multica issue and persists the callback key so retries or repeated
+clicks do not append twice. Callback tokens and raw payloads are never logged.
+
+The automated tests mock lark-oapi events and the Multica CLI boundary. A real
+end-to-end check still requires a published Feishu app with card-action event
+delivery enabled, valid app credentials, and an authenticated `multica login`.
+
 > **Status:** M1 (single agent + single bot, minimal link) landed: scaffold +
 > config/secret injection (M1-A), Feishu adapter (M1-B: lark-oapi WebSocket
 > long-connection inbound + `im/v1` outbound + interactive card skeletons),
