@@ -25,6 +25,7 @@ from collections.abc import Awaitable
 from typing import Any
 
 import lark_oapi as lark
+import lark_oapi.ws.client as _lark_ws_client
 from lark_oapi.api.im.v1 import (
     CreateMessageRequest,
     CreateMessageRequestBody,
@@ -46,6 +47,64 @@ from .base import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+# --- lark-oapi event-loop shim ------------------------------------------- #
+#
+# lark-oapi's WebSocket client captures a single event loop at import time
+# (``lark_oapi.ws.client.loop``) and every ``lark.ws.Client`` shares it. That
+# breaks this bridge in two ways:
+#
+#   1. ``feishu.py`` is imported lazily *while* the bridge's ``asyncio.run()``
+#      loop is already running, so the captured loop is the running main loop.
+#      ``ws.Client.start()`` then calls ``loop.run_until_complete(...)`` on a
+#      loop that is already running -> ``RuntimeError: This event loop is
+#      already running`` (every channel crashed on startup).
+#   2. The captured loop is a singleton, so N concurrent channels cannot share
+#      it (``run_until_complete`` is not reentrant) - one would run, the rest
+#      would crash with the same error.
+#
+# The shim replaces that module-global ``loop`` with a per-thread proxy: each
+# FeishuChannel runs its WS client on a dedicated daemon thread with its own
+# event loop, and lark's internal ``loop.run_until_complete`` / ``loop.create_task``
+# calls are routed to the calling thread's loop. Those are the only loop methods
+# lark's ws client uses, so a small proxy suffices.
+
+
+class _ThreadLocalLoopProxy:
+    """Routes lark's module-global ``loop`` to a per-thread event loop.
+
+    ``bind()`` is called on each WS thread before ``ws.Client.start()``; lark's
+    internal references to the global ``loop`` then resolve to that thread's
+    loop through this proxy.
+    """
+
+    def __init__(self) -> None:
+        self._local = threading.local()
+
+    def bind(self, loop: asyncio.AbstractEventLoop) -> None:
+        self._local.loop = loop
+
+    @property
+    def _loop(self) -> asyncio.AbstractEventLoop:
+        loop = getattr(self._local, "loop", None)
+        if loop is None:
+            raise RuntimeError(
+                "no event loop bound to this thread; call bind() on the WS thread first"
+            )
+        return loop
+
+    def run_until_complete(self, coro: Awaitable[Any]) -> Any:
+        return self._loop.run_until_complete(coro)  # type: ignore[arg-type]
+
+    def create_task(self, coro: Awaitable[Any]) -> asyncio.Task[Any]:
+        return self._loop.create_task(coro)  # type: ignore[arg-type]
+
+
+# Replace lark's import-time-captured global loop with the per-thread proxy.
+# Done once at import; the proxy is only ever touched on WS threads (in start()
+# and the coroutines lark schedules there), so the main thread never hits it.
+_lark_ws_client.loop = _ThreadLocalLoopProxy()
 
 
 class FeishuChannel(Channel):
@@ -76,6 +135,7 @@ class FeishuChannel(Channel):
         self._handler: MessageHandler | None = None
         self._card_action_handler: CardActionHandler | None = None
         self._loop: asyncio.AbstractEventLoop | None = None
+        self._ws_loop: asyncio.AbstractEventLoop | None = None
         self._ws_thread: threading.Thread | None = None
 
     # ------------------------------------------------------------------ #
@@ -390,25 +450,60 @@ class FeishuChannel(Channel):
                 log_level=self._log_level,
             )
 
-        # lark's ws.Client.start() blocks the calling thread running its own
-        # event loop, so run it on a daemon thread and keep ours free.
+        # lark's ws.Client.start() blocks the calling thread running an event
+        # loop. Run it on a dedicated daemon thread with its OWN loop (bound to
+        # _lark_ws_client.loop via the per-thread proxy) so the bridge loop stays
+        # free and N channels don't share lark's singleton loop.
         self._ws_thread = threading.Thread(
-            target=self._ws_client.start, name="feishu-ws", daemon=True
+            target=self._run_ws_loop, name="feishu-ws", daemon=True
         )
         self._ws_thread.start()
         logger.info("FeishuChannel.start() app_id=%s (ws thread running)", self.app_id)
 
+    def _run_ws_loop(self) -> None:
+        """Run the WS client on a dedicated event loop owned by this thread.
+
+        Creates a fresh loop, binds it to the lark loop proxy (so lark's internal
+        ``loop.run_until_complete`` / ``loop.create_task`` calls target *this*
+        loop), then blocks in ``ws.Client.start()`` for the connection lifetime.
+        """
+        ws_loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(ws_loop)
+        _lark_ws_client.loop.bind(ws_loop)
+        self._ws_loop = ws_loop
+        try:
+            self._ws_client.start()
+        except Exception:
+            logger.exception("FeishuChannel: ws loop exited app_id=%s", self.app_id)
+        finally:
+            try:
+                ws_loop.close()
+            except Exception:
+                logger.debug("FeishuChannel: ws loop close raised", exc_info=True)
+
     async def stop(self) -> None:
-        """Best-effort shutdown of the WebSocket connection."""
+        """Best-effort shutdown of the WebSocket connection and its loop."""
         ws = self._ws_client
-        if ws is not None:
+        ws_loop = self._ws_loop
+        if ws is not None and ws_loop is not None and ws_loop.is_running():
             disconnect = getattr(ws, "_disconnect", None)
             if callable(disconnect):
                 try:
-                    disconnect()
+                    # _disconnect is a coroutine bound to the WS loop (its
+                    # asyncio.Lock lives there), so run it on that loop, not the
+                    # bridge loop.
+                    fut = asyncio.run_coroutine_threadsafe(disconnect(), ws_loop)
+                    fut.result(timeout=5)
                 except Exception:
                     logger.debug("FeishuChannel: ws disconnect raised", exc_info=True)
+            # Break start()'s run_until_complete(_select()) so the WS thread
+            # exits. lark logs a harmless "connect failed" for this stop.
+            try:
+                ws_loop.call_soon_threadsafe(ws_loop.stop)
+            except Exception:
+                logger.debug("FeishuChannel: ws loop stop raised", exc_info=True)
         self._ws_thread = None
+        self._ws_loop = None
         logger.info("FeishuChannel.stop()")
 
     # ------------------------------------------------------------------ #
