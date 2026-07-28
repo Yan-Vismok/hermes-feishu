@@ -24,10 +24,15 @@
 #     by mention target is not yet implemented (future work).
 
 agents:
-  # --- Example entries (replace with real values before going live) ---
-  - feishu_app_id: "cli_example_app_id"
-    multica_agent_id: "00000000-0000-0000-0000-000000000000"
-    name: "demo-agent"
-  - feishu_app_id: "cli_second_app_id"
-    multica_agent_id: "11111111-1111-1111-1111-111111111111"
-    name: "support-agent"
+  - feishu_app_id: "cli_aaee9acc45b85be3"
+    multica_agent_id: "5577ee98-0b1d-4c53-8341-83e79e5db484"
+    name: "咲夜"
+  - feishu_app_id: "cli_aae9ffdb4e795bd4"
+    multica_agent_id: "805e4d35-7f27-449c-b630-ade73ae9ead8"
+    name: "奶先生-架构师"
+  - feishu_app_id: "cli_aae2b2c41fba5cb3"
+    multica_agent_id: "d47b317f-655f-4d39-864e-24e0c6b0af2c"
+    name: "奶行者-项目主管"
+  - feishu_app_id: "cli_aaec46676f785bb4"
+    multica_agent_id: "28b8523b-2a9c-4b80-8728-6fd1b42e1750"
+    name: "奶老师-技术调研"
